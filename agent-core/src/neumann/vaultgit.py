@@ -31,6 +31,11 @@ procedure = 90
 concept = 365
 term = 365
 
+# How much the agent does for you per topic: do | explain | guide. `neumann dial` changes it.
+[dial]
+default = "explain"
+debugging = "guide"
+
 # Drafts waiting for review. `neumann check` fails above this, so agents stop adding more.
 [inbox]
 max_drafts = 15

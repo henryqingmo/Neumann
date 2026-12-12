@@ -11,6 +11,8 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `neumann learn due`, `show <card>`, `add --concept … --question … --answer … [--probe-for <misconception>]`;
   - `review <card> <rating> --proposed … --response …`;
   - `misconception <concept> --belief … --evidence …`, `resolve <id>`, `suspend <card>`, `status`.
+- Global instructions: `neumann instructions install` adds a three-line block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and the other tools' files. It is what makes a plain "fix this" reach the dial and task skills.
+- The dial: `neumann dial [topic] [do|explain|guide]`. Seeds come from `neumann.toml [dial]`; the user's own choices go in `learner/dial.toml`.
 - Any agent may run:
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"` and `task list`;
@@ -35,10 +37,12 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `tasks.py`: task notes.
   - `evals.py`: known-answer evals.
   - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.
+  - `dial.py`: the per-topic do / explain / guide setting.
+  - `instructions.py`: the always-loaded block in each tool's global instructions file.
   - `cli.py`.
 - `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`) , the Engineer's `neumann-task`, and the Mentor's `neumann-quiz`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
+- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`), the Engineer's `neumann-task`, and the Mentor's `neumann-quiz` and `neumann-teach`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 

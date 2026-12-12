@@ -31,8 +31,9 @@ from neumann.vault import (
     resolve_vault,
     user_config,
 )
-from neumann import learner
+from neumann import dial, learner
 from neumann.evals import grade, load_questions, record, render_prompt
+from neumann.instructions import default_instruction_files, install_instructions
 from neumann.hooks import install_hook, pre_commit_problems
 from neumann.tasks import list_tasks, start_task
 from neumann.vaultgit import init_vault
@@ -68,6 +69,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("skills", help="install agent-core skills into agent tools")
     p.add_argument("action", choices=["link"])
     p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: those that exist)")
+    p = sub.add_parser("instructions", help="add Neumann's short block to each agent tool's global instructions")
+    p.add_argument("action", choices=["install"])
+    p.add_argument("--file", action="append", type=Path, help="instructions file (default: those of installed tools)")
     p = sub.add_parser("init", help="create a vault: stores, settings, agent instructions, git and its hook")
     p.add_argument("path", type=Path)
     p.add_argument("--deployment", choices=["personal", "work"], default="personal")
@@ -104,6 +108,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     q = learn.add_parser("suspend", parents=[vault], help="stop showing a bad card")
     q.add_argument("card")
     learn.add_parser("status", parents=[vault], help="recall per concept, from graded reviews")
+    p = sub.add_parser("dial", parents=[vault], help="per-topic do / explain / guide setting")
+    p.add_argument("topic", nargs="?", help="a wiki page id or a short topic such as debugging")
+    p.add_argument("setting", nargs="?", choices=["do", "explain", "guide"])
     p = sub.add_parser("eval", parents=[vault], help="known-answer questions about the vault")
     p.add_argument("action", choices=["questions", "grade"])
     p.add_argument("answers", type=Path, help="the answers YAML file an agent writes")
@@ -118,6 +125,10 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         return _skills(args)
     if args.command == "init":
         return _init(args)
+    if args.command == "instructions":
+        for path, status in install_instructions(args.file or default_instruction_files(Path.home())):
+            print(f"{status:9} {path}")
+        return 0
 
     try:
         root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home()).resolve()
@@ -137,6 +148,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "task": _task,
         "eval": _eval,
         "learn": _learn,
+        "dial": _dial,
     }[args.command]
     try:
         return handler(args, root, date.today(), confirm or _ask_human)
@@ -376,6 +388,18 @@ def _learn(args, root: Path, today: date, confirm) -> int:
         for s in learner.concept_status(root, now):
             recall = f"{s.recall:.0%}" if s.recall is not None else "-"
             print(f"{s.concept:28} {s.cards:>5} {s.reviewed:>8} {s.due:>4} {recall:>7} {s.lapses:>6} {s.open_misconceptions:>4}")
+    return 0
+
+
+def _dial(args, root: Path, today: date, confirm) -> int:
+    if args.topic is None:
+        for topic, setting in dial.list_dial(root).items():
+            print(f"{topic}: {setting}")
+    elif args.setting is None:
+        print(f"{args.topic}: {dial.get_dial(root, args.topic)}")
+    else:
+        dial.set_dial(root, args.topic, args.setting)
+        print(f"{args.topic}: {args.setting}")
     return 0
 
 

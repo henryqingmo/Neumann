@@ -119,6 +119,7 @@ Both checks live in the vault, so they hold whichever agent tool writes to it. A
 | `learner/cards/<concept>-<n>.md` | One card: `concept` (a wiki page id), `question`, `answer`, `probe_for`, `suspended`, and its FSRS state under `fsrs` |
 | `learner/reviews.jsonl` | Every graded attempt, append-only: card, concept, time, the rating you accepted, the rating the agent proposed, your answer |
 | `learner/misconceptions/<concept>-<n>.md` | One wrong belief: `belief`, `evidence`, `cause`, `probe` (a card), `status` (open or resolved) |
+| `learner/dial.toml` | Your per-topic choice of `do`, `explain` or `guide`. It overrides the seeds in `neumann.toml [dial]`, and every agent tool reads it through `neumann dial` |
 
 - **Recall** for a concept is the mean FSRS retrievability of its reviewed cards (`neumann learn status`). It is never a model's estimate.
 - **Scheduling** uses FSRS-6 with default parameters, because 12 weeks of reviews is too little to fit personal ones.
