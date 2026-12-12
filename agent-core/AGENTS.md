@@ -18,6 +18,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `task start "<title>"` and `task list`;
   - `eval questions <answers.yaml>` and `eval grade <answers.yaml> --label <run> --record`.
 - New vault: `neumann init <path> --deployment personal|work`. It creates the stores, settings, `AGENTS.md`, git and the pre-commit hook. `neumann hooks install` adds the hook to an existing vault.
+- Skill drafts: agents write `drafts/skills/<name>/SKILL.md` and run `neumann skills check`. Only the user runs `neumann skills promote <name>`; `neumann skills link` then installs the vault's own skills alongside the shared ones.
 - Only the user runs `neumann promote <draft>` and `neumann verify <page>`. They ask for confirmation at a terminal and refuse otherwise.
 - Which vault: `--vault`, else `$NEUMANN_VAULT`, else the vault you're inside, else `vault` in `~/.config/neumann/config.toml`.
 
@@ -42,7 +43,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `cli.py`.
 - `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`), the Engineer's `neumann-task`, and the Mentor's `neumann-quiz` and `neumann-teach`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
+- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`), the Engineer's `neumann-task` and `neumann-propose-skill`, and the Mentor's `neumann-quiz` and `neumann-teach`. There's deliberately no request-tracing skill: in a baseline, an agent with the ingest and task skills already traced a two-service request hop by hop, with every hop cited at its commit. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 
@@ -55,3 +56,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - agent-core makes no model calls itself. Anything that needs a model is a skill, run by whatever model the harness uses.
 - Lint, freshness and trust make no network calls. They must run on work data.
 - Nothing here may contain company code, docs or data.
+
+## Optional: code navigation for large repos
+
+For big monorepos, a language-server MCP server such as [Serena](https://github.com/oraios/serena) gives agents symbol-level "find definition" and "find references", which is faster and more precise than grep. It works with any MCP-capable tool, but registering it changes each tool's global config, so it's opt-in. Follow its README. Neumann's skills don't depend on it.
