@@ -1,0 +1,101 @@
+# Wiki page schema (v0.1)
+
+This is the contract every page in a vault's `wiki/` must meet. `neumann lint` enforces the parts that can be checked without a model.
+
+The field names follow Google's Open Knowledge Format (OKF) v0.2 where OKF has a field for the job. The `id`, `resource`, `generated`, `verified`, `status` and `stale_after` fields come from OKF. The other fields are Neumann extensions and are marked **(ext)**.
+
+## Vault layout
+
+| Folder | Store | Written by |
+|---|---|---|
+| `raw/` | Immutable source copies (personal vault) | You, or ingest with your approval |
+| `wiki/` | Compiled knowledge (semantic memory) | Librarian, via promotion from `drafts/` |
+| `learner/` | Learner model: cards, mastery, misconceptions | Mentor |
+| `tasks/` | Task context (episodic memory) | Engineer |
+| `drafts/` | Review inbox: anything waiting for promotion | Any role |
+| `skills/` | Vault-specific procedures (e.g. work-only how-tos) | You (agent proposes in `drafts/`) |
+| `evals/` | Known-answer questions | You |
+
+`wiki/index.md` and `wiki/log.md` are special files and carry no frontmatter.
+
+## Page frontmatter
+
+```yaml
+---
+type: concept                 # required. See "Page types"
+title: LLM Wiki pattern       # required (ext)
+summary: One line for index.md # required (ext)
+status: stable                # optional. draft | stable | deprecated; absent means stable (OKF)
+sources:                      # required list. May be empty only for type: question
+  - id: karpathy-gist         # required. Unique in this page; body footnotes use it
+    resource: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
+    title: LLM Wiki           # optional
+    accessed: 2026-12-12      # optional (ext): when we read it
+    last_modified: 2026-04-04 # optional (OKF): source's own modified date
+    revision: "v12"           # optional (ext): document revision id, if the system has one
+generated:                    # required: who wrote this page, and when
+  by: claude-opus-5-5         # model id, or human:<name>
+  at: 2026-12-12
+verified:                     # optional list: who confirmed it, and when
+  - by: human:henry
+    at: 2026-12-12
+stale_after: 2027-03-12       # optional: page counts as stale on/after this date
+recorded_at: 2026-12-12       # optional (ext): when the vault learned this
+valid_from: 2026-04-04        # optional (ext): when the fact became true
+superseded_by: newer-page     # optional (ext): id of the page that replaces this one
+tags: []                      # optional
+---
+```
+
+A page's **id is its filename without `.md`**. Obsidian resolves `[[links]]` by filename, so two pages with the same filename anywhere under `wiki/` are an error.
+
+### Source resources
+
+| Form | Meaning | Extra fields | Freshness check |
+|---|---|---|---|
+| `https://…` | A document or web page | `accessed`, `last_modified`, `revision` | Not checkable offline; relies on `stale_after` |
+| `repo://<repo>/<path>#L10-L40` | Code in a git repo named in `neumann.toml` | `commit` (required) | Stale if `<path>` changed between `commit` and the repo's HEAD |
+| `raw/<path>` | A copy kept in this vault's `raw/` | `sha256` (optional) | Stale if the file's hash no longer matches |
+
+Anything else is invalid. In particular, **a wiki page can never be a source**: `wiki/…`, `drafts/…` and `[[…]]` resources are rejected. Link related pages in the body instead. Links are navigation, not evidence.
+
+Work vaults should use `https://` pointers with `revision` or `last_modified` rather than copying internal documents into `raw/`.
+
+## Page types
+
+| Type | For |
+|---|---|
+| `term` | Acronyms and jargon |
+| `concept` | Ideas, patterns, CS fundamentals |
+| `service` | A deployed system or service |
+| `tool` | Internal or external tools |
+| `procedure` | How a human does something (release, on-call). Agent-executable procedures are skills, not pages |
+| `decision` | A choice made, with alternatives and reasons |
+| `lesson` | What a task or mistake taught |
+| `question` | An open question. The only type allowed zero sources |
+| `source` | Summary of a single raw source |
+
+## Body conventions
+
+- **Cite by source id.** Put an OKF-style footnote after each claim: `Pages cost ~21× more tokens per query.[^cochran]`. The label must be a `sources[].id` of this page. A matching definition line (`[^cochran]: …`) is optional.
+- **Tag inferences.** A claim that is the writer's own reasoning rather than something a source says gets `^[inferred]`. Obsidian renders it as an inline footnote.
+- **Link freely.** `[[other-page]]` links build the graph. A link to a page that doesn't exist yet is allowed (OKF treats it as not-yet-written knowledge), and lint reports it as a gap.
+
+## Trust is derived, never stored
+
+There is no `trust` or `confidence` field. A page's trust is computed every time it is read, from `sources`, `verified`, `status`, `superseded_by` and the freshness signals. A stored score goes stale; a derived one can't. See `src/neumann/trust.py`.
+
+## log.md
+
+Append-only, newest last, one heading per event (Karpathy's format, so `grep '^## \[' wiki/log.md` lists history):
+
+```markdown
+## [2026-12-12] ingest | LLM Wiki gist
+Created [[llm-wiki-pattern]] from raw/karpathy-llm-wiki.md.
+```
+
+Operations: `ingest`, `query`, `promote`, `verify`, `supersede`, `lint`. This differs from OKF's newest-first `log.md`: append-only is what git diffs and audits want.
+
+## index.md
+
+One line per page, grouped by type: `- [[page-id]] — summary`. Lint warns about pages missing from the index.
