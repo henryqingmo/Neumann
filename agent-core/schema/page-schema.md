@@ -59,7 +59,7 @@ A page's **id is its filename without `.md`**. Obsidian resolves `[[links]]` by 
 
 Anything else is invalid. In particular, **a wiki page can never be a source**: `wiki/…`, `drafts/…` and `[[…]]` resources are rejected. Link related pages in the body instead. Links are navigation, not evidence.
 
-Work vaults should use `https://` pointers with `revision` or `last_modified` rather than copying internal documents into `raw/`.
+Work vaults (`deployment = "work"`) must use `https://` pointers with `revision` or `last_modified`, never copies in `raw/`. Lint enforces this with `work-raw-copy` (an error) and `work-url-unversioned` (a warning).
 
 ## Page types
 

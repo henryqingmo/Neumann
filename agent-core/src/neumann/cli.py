@@ -32,6 +32,7 @@ from neumann.vault import (
     user_config,
 )
 from neumann import dial, learner
+from neumann.doctor import run_checks
 from neumann.evals import grade, load_questions, record, render_prompt
 from neumann.instructions import default_instruction_files, install_instructions
 from neumann.hooks import install_hook, pre_commit_problems
@@ -73,6 +74,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("instructions", help="add Neumann's short block to each agent tool's global instructions")
     p.add_argument("action", choices=["install"])
     p.add_argument("--file", action="append", type=Path, help="instructions file (default: those of installed tools)")
+    sub.add_parser("doctor", parents=[vault], help="check this machine's Neumann setup end to end")
     p = sub.add_parser("init", help="create a vault: stores, settings, agent instructions, git and its hook")
     p.add_argument("path", type=Path)
     p.add_argument("--deployment", choices=["personal", "work"], default="personal")
@@ -151,6 +153,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "learn": _learn,
         "dial": _dial,
         "skills": _skill_drafts,
+        "doctor": _doctor,
     }[args.command]
     try:
         return handler(args, root, date.today(), confirm or _ask_human)
@@ -425,6 +428,13 @@ def _skill_drafts(args, root: Path, today: date, confirm) -> int:
         return 1
     print(f"Promoted to {promote_skill(root, args.name, today).relative_to(root)}. Run `neumann skills link` to install it.")
     return 0
+
+
+def _doctor(args, root: Path, today: date, confirm) -> int:
+    results = run_checks(root, Path.home(), skills_source(), today)
+    for name, ok, detail in results:
+        print(f"{'ok  ' if ok else 'FAIL'}  {name:20} {detail}")
+    return 0 if all(ok for _, ok, _ in results) else 1
 
 
 def _dial(args, root: Path, today: date, confirm) -> int:

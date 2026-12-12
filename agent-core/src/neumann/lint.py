@@ -24,6 +24,8 @@ SEVERITY = {
     "not-in-index": "warning",
     "log-format": "warning",
     "wiki-uncommitted": "error",
+    "work-raw-copy": "error",
+    "work-url-unversioned": "warning",
     # Freshness signals, see freshness.py
     "stale-expired": "warning",
     "source-changed": "warning",
@@ -102,6 +104,9 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
         if bad:
             issue("log-format", "log", f"headings must be `## [YYYY-MM-DD] op | title`; bad: {bad}")
 
+    if config.deployment == "work":
+        issues.extend(_work_issues(root, pages.values()))
+
     if check_git and is_repo(root):
         for path in uncommitted_wiki(root):
             issue(
@@ -112,3 +117,24 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
             )
 
     return sorted(issues, key=lambda i: (i.page, i.code))
+
+
+def _work_issues(root: Path, pages) -> list[Issue]:
+    """A work vault cites internal documents by pointer, never by copy, and wants a version on each."""
+    found = []
+    for page in pages:
+        copies = [s.id for s in page.sources if s.kind == "raw"]
+        if copies:
+            found.append(Issue("work-raw-copy", SEVERITY["work-raw-copy"], page.id,
+                               f"sources {copies} are copies in raw/; a work vault cites internal documents by URL "
+                               "with a revision, or code by repo:// at a commit"))
+        unversioned = [s.id for s in page.sources if s.kind == "url" and not (s.revision or s.last_modified)]
+        if unversioned:
+            found.append(Issue("work-url-unversioned", SEVERITY["work-url-unversioned"], page.id,
+                               f"URL sources {unversioned} have no revision or last_modified, so a change can't be detected"))
+    stray = [p.relative_to(root) for p in (root / "raw").rglob("*") if p.is_file() and p.name != ".gitkeep"] if (root / "raw").is_dir() else []
+    if stray:
+        found.append(Issue("work-raw-copy", SEVERITY["work-raw-copy"], "raw",
+                           f"{len(stray)} file(s) in raw/ ({', '.join(map(str, stray[:3]))}{'…' if len(stray) > 3 else ''}); "
+                           "internal documents must not be copied into a work vault"))
+    return found

@@ -17,6 +17,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"` and `task list`;
   - `eval questions <answers.yaml>` and `eval grade <answers.yaml> --label <run> --record`.
+- Check a machine's setup: `neumann doctor` (vault, git, hook, lint, skills linked, global block). Work laptop setup: `docs/work-setup.md`.
 - New vault: `neumann init <path> --deployment personal|work`. It creates the stores, settings, `AGENTS.md`, git and the pre-commit hook. `neumann hooks install` adds the hook to an existing vault.
 - Skill drafts: agents write `drafts/skills/<name>/SKILL.md` and run `neumann skills check`. Only the user runs `neumann skills promote <name>`; `neumann skills link` then installs the vault's own skills alongside the shared ones.
 - Only the user runs `neumann promote <draft>` and `neumann verify <page>`. They ask for confirmation at a terminal and refuse otherwise.
@@ -40,6 +41,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.
   - `dial.py`: the per-topic do / explain / guide setting.
   - `instructions.py`: the always-loaded block in each tool's global instructions file.
+  - `doctor.py`: the setup checks behind `neumann doctor`.
   - `cli.py`.
 - `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
