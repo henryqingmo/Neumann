@@ -6,6 +6,11 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 
 - Tests: `uv run pytest -q`
 - Install for every agent tool: `uv tool install --editable .`, then `neumann skills link` (symlinks `skills/` into `~/.agents/skills` and `~/.claude/skills`).
+- **After pulling a change that adds a dependency, reinstall:** `uv tool install --editable . --force`. Until then the global `neumann`, and with it every vault's pre-commit hook, fails to import.
+- Learner model (any agent, for the user's own answers):
+  - `neumann learn due`, `show <card>`, `add --concept … --question … --answer … [--probe-for <misconception>]`;
+  - `review <card> <rating> --proposed … --response …`;
+  - `misconception <concept> --belief … --evidence …`, `resolve <id>`, `suspend <card>`, `status`.
 - Any agent may run:
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"` and `task list`;
@@ -29,10 +34,11 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `hooks.py`: the vault pre-commit hook.
   - `tasks.py`: task notes.
   - `evals.py`: known-answer evals.
+  - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.
   - `cli.py`.
 - `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`) and the Engineer's `neumann-task`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
+- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`) , the Engineer's `neumann-task`, and the Mentor's `neumann-quiz`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 
