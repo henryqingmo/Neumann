@@ -12,6 +12,18 @@ wheels = [
 ]
 
 [[package]]
+name = "fsrs"
+version = "6.3.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b0/d2/d4b869ed8fddc55c57b71241afe608612bb60f0870c4022abf987fee0ca3/fsrs-6.3.4.tar.gz", hash = "sha256:2ae58beaac16143688510a91ea1ece3ee37bcf3b5daab10b063905b5139b7719", size = 34108, upload-time = "2026-11-29T02:55:46.661Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/e7/7c277fdd9265bffbfa9160ab4a757b5ee797575b2c58e595b3c2e12044f6/fsrs-6.3.4-py3-none-any.whl", hash = "sha256:53c9f3fa971cbb7cc8e16e920b7cb83720e82e9139d0b622a3954cd2444e36b1", size = 22993, upload-time = "2026-11-29T02:55:45.489Z" },
+]
+
+[[package]]
 name = "iniconfig"
 version = "2.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -25,6 +37,7 @@ name = "neumann"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "fsrs" },
     { name = "pyyaml" },
 ]
 
@@ -34,7 +47,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyyaml", specifier = ">=6.0.4" }]
+requires-dist = [
+    { name = "fsrs", specifier = ">=6.3.4" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
+]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]
@@ -144,4 +160,13 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/bb/85/62d54e223b4bc89ff85f087a5ce2648e5d929d3214d64613dbae17d5e045/pyyaml-6.0.4-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:a65339c24f2fb8d4419e06ceec1bda98bdcff727b3b533a81d5af6bb2dd34520", size = 845763, upload-time = "2026-11-20T23:37:01.331Z" },
     { url = "https://files.pythonhosted.org/packages/eb/40/6bd9090368664be984a83fd7fe64f8e044b067a52449679c309706e3199d/pyyaml-6.0.4-cp315-cp315t-win_amd64.whl", hash = "sha256:a3cc63af3d639d1609143711837b926183418260aae89ed95193c07b25b99d33", size = 163170, upload-time = "2026-11-20T23:37:02.3Z" },
     { url = "https://files.pythonhosted.org/packages/0d/22/468d36762a0c650cf2295052998eb1d419053335ea9ff48a043f5ae4d578/pyyaml-6.0.4-cp315-cp315t-win_arm64.whl", hash = "sha256:d276f23e2371deb5ee68dd252cc9c2402b806b54d8d2cc7efbb6c34c3a78d886", size = 156942, upload-time = "2026-11-20T23:37:03.209Z" },
+]
+
+[[package]]
+name = "typing-extensions"
+version = "4.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5", size = 113555, upload-time = "2026-07-02T08:40:05.92Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
 ]

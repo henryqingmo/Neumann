@@ -12,7 +12,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -31,6 +31,7 @@ from neumann.vault import (
     resolve_vault,
     user_config,
 )
+from neumann import learner
 from neumann.evals import grade, load_questions, record, render_prompt
 from neumann.hooks import install_hook, pre_commit_problems
 from neumann.tasks import list_tasks, start_task
@@ -77,6 +78,32 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("task", parents=[vault], help="task notes: the Engineer's working memory")
     p.add_argument("action", choices=["start", "list"])
     p.add_argument("title", nargs="?", help="task title (for start)")
+    p = sub.add_parser("learn", help="the learner model: cards, graded reviews, misconceptions")
+    learn = p.add_subparsers(dest="learn_cmd", required=True)
+    q = learn.add_parser("add", parents=[vault], help="add a card for a wiki concept")
+    q.add_argument("--concept", required=True, help="wiki page id")
+    q.add_argument("--question", required=True)
+    q.add_argument("--answer", required=True)
+    q.add_argument("--probe-for", help="misconception id this card tests")
+    q = learn.add_parser("due", parents=[vault], help="cards due now (questions only)")
+    q.add_argument("--limit", type=int, default=10)
+    q = learn.add_parser("show", parents=[vault], help="a card, with its answer")
+    q.add_argument("card")
+    q = learn.add_parser("review", parents=[vault], help="record a graded attempt the user accepted")
+    q.add_argument("card")
+    q.add_argument("rating", choices=["again", "hard", "good", "easy"])
+    q.add_argument("--proposed", choices=["again", "hard", "good", "easy"], help="the rating the agent proposed")
+    q.add_argument("--response", help="what the user answered")
+    q = learn.add_parser("misconception", parents=[vault], help="record a specific wrong belief")
+    q.add_argument("concept")
+    q.add_argument("--belief", required=True, help="the wrong belief, in the user's terms")
+    q.add_argument("--evidence", required=True, help="what showed it (quote the answer)")
+    q.add_argument("--cause", default="", help="suspected missing prerequisite")
+    q = learn.add_parser("resolve", parents=[vault], help="close a misconception once its probe is answered right")
+    q.add_argument("misconception")
+    q = learn.add_parser("suspend", parents=[vault], help="stop showing a bad card")
+    q.add_argument("card")
+    learn.add_parser("status", parents=[vault], help="recall per concept, from graded reviews")
     p = sub.add_parser("eval", parents=[vault], help="known-answer questions about the vault")
     p.add_argument("action", choices=["questions", "grade"])
     p.add_argument("answers", type=Path, help="the answers YAML file an agent writes")
@@ -109,6 +136,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "hook": _hook,
         "task": _task,
         "eval": _eval,
+        "learn": _learn,
     }[args.command]
     try:
         return handler(args, root, date.today(), confirm or _ask_human)
@@ -313,6 +341,41 @@ def _eval(args, root: Path, today: date, confirm) -> int:
     print(f"{sum(r.passed for r in results)}/{len(results)} passed")
     if args.record:
         print(f"Recorded in {record(root, args.label or args.answers.stem, results, today).relative_to(root)}")
+    return 0
+
+
+def _learn(args, root: Path, today: date, confirm) -> int:
+    now = datetime.now(timezone.utc)
+    cmd = args.learn_cmd
+    if cmd == "add":
+        print(learner.add_card(root, args.concept, args.question, args.answer, now, probe_for=args.probe_for))
+    elif cmd == "due":
+        due = learner.due_cards(root, now)
+        for card in due[: args.limit]:
+            print(f"{card.id}  [{card.concept}]  {card.question}")
+        print(f"{len(due)} due" if due else "nothing due")
+    elif cmd == "show":
+        card = learner.load_card(root, args.card)
+        print(f"{card.id} [{card.concept}]{' (suspended)' if card.suspended else ''}")
+        print(f"Q: {card.question}\nA: {card.answer}\ndue: {card.due.isoformat()}")
+        if card.probe_for:
+            print(f"probes misconception: {card.probe_for}")
+    elif cmd == "review":
+        card = learner.review(root, args.card, args.rating, now, proposed=args.proposed, response=args.response)
+        print(f"{card.id}: recorded {args.rating}; next due {card.due.isoformat(timespec='minutes')}")
+    elif cmd == "misconception":
+        print(learner.add_misconception(root, args.concept, args.belief, args.evidence, args.cause, now))
+    elif cmd == "resolve":
+        learner.resolve_misconception(root, args.misconception)
+        print(f"{args.misconception}: resolved")
+    elif cmd == "suspend":
+        learner.suspend(root, args.card)
+        print(f"{args.card}: suspended")
+    else:
+        print(f"{'concept':28} {'cards':>5} {'reviewed':>8} {'due':>4} {'recall':>7} {'lapses':>6} {'open':>4}")
+        for s in learner.concept_status(root, now):
+            recall = f"{s.recall:.0%}" if s.recall is not None else "-"
+            print(f"{s.concept:28} {s.cards:>5} {s.reviewed:>8} {s.due:>4} {recall:>7} {s.lapses:>6} {s.open_misconceptions:>4}")
     return 0
 
 
