@@ -16,7 +16,7 @@ BLOCK_START = "<!-- neumann:start (managed by `neumann instructions install`; ed
 BLOCK_END = "<!-- neumann:end -->"
 BODY = """\
 ## Neumann
-I keep a Neumann vault (`neumann status` shows where). Before fixing, building, debugging or explaining code for me, run `neumann dial <topic>` and follow the neumann-teach skill; for non-trivial engineering tasks also keep a task note with the neumann-task skill.
+I keep a Neumann vault (`neumann status` shows where). Before fixing, building, debugging or explaining code for me, run `neumann dial <topic>` and follow the neumann-teach skill; for non-trivial engineering tasks also keep a task note with the neumann-task skill. If your tool doesn't load skills itself, read `~/.agents/skills/<name>/SKILL.md`.
 Never edit the vault's `wiki/` directly: new knowledge goes to `drafts/`, and only I promote or verify."""
 
 # Global instruction files, by tool. A file is a target when its tool's folder exists.
