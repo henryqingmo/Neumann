@@ -40,8 +40,14 @@ def test_open_question_without_sources_is_unsourced(tmp_path):
 
 
 def test_page_a_human_verified_is_confirmed(tmp_path):
-    page = page_with(tmp_path, verified=[{"by": "human:henry", "at": date(2026, 12, 2)}])
+    revision = page_with(tmp_path).revision
+    page = page_with(tmp_path, verified=[{"by": "human:henry", "at": date(2026, 12, 2), "page_revision": revision}])
     assert derive_trust(page, []) is Trust.CONFIRMED
+
+
+def test_legacy_verification_needs_a_fresh_check(tmp_path):
+    page = page_with(tmp_path, verified=[{"by": "human:henry", "at": date(2026, 12, 2)}])
+    assert derive_trust(page, []) is Trust.SOURCED
 
 
 STALE_KINDS = ["expired", "source-changed", "source-missing", "repo-unknown"]
@@ -56,7 +62,8 @@ def test_unconfirmed_page_with_a_staleness_signal_is_stale(tmp_path, kind):
 @pytest.mark.parametrize("kind", STALE_KINDS)
 def test_human_confirmation_does_not_survive_a_staleness_signal(tmp_path, kind):
     # Rule 1: the confirmation covered the evidence as it was; once it moves, the page is stale.
-    page = page_with(tmp_path, verified=HUMAN)
+    revision = page_with(tmp_path).revision
+    page = page_with(tmp_path, verified=[dict(HUMAN[0], page_revision=revision)])
     assert derive_trust(page, [Signal(kind, "web", "")]) is Trust.STALE
 
 

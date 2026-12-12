@@ -14,4 +14,4 @@ Neumann's personal-deployment memory. Personal projects and general CS only: no 
 - Tag your own reasoning `^[inferred]`.
 - Never add a `verified` entry. Only the user confirms pages, by running `neumann verify <id>`.
 - Don't edit `wiki/index.md` or `wiki/log.md`. Promote and verify maintain them.
-- Don't edit `wiki/` directly, and never commit with `--no-verify`. Promote and verify commit their own changes, and the pre-commit hook rejects anything else under `wiki/`.
+- Don't edit `wiki/` directly, and never commit with `--no-verify`. Promote and verify commit their own changes, and the pre-commit hook checks lint and matching log entries.

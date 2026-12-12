@@ -1,12 +1,13 @@
 """Known-answer evals: does an agent, using the wiki, get these questions right?
 
 Harness-agnostic and model-free: `render_prompt` gives any agent the questions, the
-agent writes its answers to a YAML file, and `grade` checks them by plain substring
+agent writes its answers to a YAML file, and `grade` checks them by phrase or exact
 matching. The expected answers never appear in the prompt.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -23,6 +24,7 @@ class Question:
     id: str
     question: str
     expect: list[str]  # all must appear in the answer; "a|b" accepts either
+    match: str = "phrase"
 
 
 @dataclass
@@ -40,10 +42,16 @@ def load_questions(root: Path) -> list[Question]:
         qid, text, expect = entry.get("id"), entry.get("question"), entry.get("expect")
         if not qid or not text or not isinstance(expect, list) or not expect:
             raise WorkflowError(f"eval question {entry!r} needs an id, a question and a non-empty expect list")
+        mode = entry.get("match", "phrase")
+        if mode not in ("phrase", "exact") or (mode == "exact" and len(expect) != 1):
+            raise WorkflowError(f"question {qid} needs phrase matching or one exact answer with | alternatives")
+        if any(not alt.strip() for item in expect for alt in str(item).split("|")):
+            raise WorkflowError(f"question {qid} contains an empty alternative")
+        qid = str(qid)
         if qid in seen:
             raise WorkflowError(f"eval question id `{qid}` is used twice")
         seen.add(qid)
-        questions.append(Question(str(qid), str(text), [str(e) for e in expect]))
+        questions.append(Question(qid, str(text), [str(e) for e in expect], mode))
     return questions
 
 
@@ -61,15 +69,32 @@ def render_prompt(questions: list[Question], answers_path: Path) -> str:
         "",
         "Questions:",
     ]
-    lines += [f"- {q.id}: {q.question}" for q in questions]
+    for q in questions:
+        hint = " (give only the exact answer, with units if applicable)" if q.match == "exact" else ""
+        lines.append(f"- {q.id}: {q.question}{hint}")
     return "\n".join(lines) + "\n"
+
+
+def _matches(answer: str, expected: str, mode: str) -> bool:
+    """A lexical smoke test. Use exact for facts with a short, unambiguous answer."""
+    term = " ".join(expected.casefold().split())
+    if mode == "exact":
+        return answer == term
+    # Avoid embedding a number in a larger number or accepting a direct denial.
+    pattern = rf"(?<!\w)(?<!\d\.){re.escape(term)}(?!\w)(?!\.\d)"
+    for match in re.finditer(pattern, answer):
+        prefix = answer[:match.start()]
+        if not re.search(r"\b(?:not|never|no|isn't|isn’t|wasn't|wasn’t)\s+(?:exactly\s+)?$", prefix):
+            return True
+    return False
 
 
 def grade(questions: list[Question], answers: dict) -> list[Result]:
     results = []
     for q in questions:
-        answer = str(answers.get(q.id) or "").lower()
-        missing = [e for e in q.expect if not any(alt.strip().lower() in answer for alt in e.split("|"))]
+        value = answers.get(q.id)
+        answer = " ".join(str(value).casefold().split()) if value is not None else ""
+        missing = [e for e in q.expect if not any(_matches(answer, alt, q.match) for alt in e.split("|"))]
         results.append(Result(q.id, not missing, missing))
     return results
 

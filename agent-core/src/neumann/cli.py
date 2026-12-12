@@ -94,6 +94,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     q.add_argument("--probe-for", help="misconception id this card tests")
     q = learn.add_parser("due", parents=[vault], help="cards due now (questions only)")
     q.add_argument("--limit", type=int, default=10)
+    learn.add_parser("stale", parents=[vault], help="cards waiting for a knowledge check")
+    q = learn.add_parser("revalidate", parents=[vault], help="YOU checked this card against its current page")
+    q.add_argument("card")
     q = learn.add_parser("show", parents=[vault], help="a card, with its answer")
     q.add_argument("card")
     q = learn.add_parser("review", parents=[vault], help="record a graded attempt the user accepted")
@@ -163,7 +166,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
 
 
 def _ask_human(prompt: str) -> bool | None:
-    """None when no person is at a terminal: piped or agent-run input can't approve anything."""
+    """Require interactive input. A terminal alone cannot authenticate the operator."""
     if not sys.stdin.isatty():
         return None
     return input(f"{prompt} [y/N] ").strip().lower() in {"y", "yes"}
@@ -254,18 +257,23 @@ def _promote(args, root: Path, today: date, confirm) -> int:
     print(f"  {len(r.page.sources)} source(s), {r.page.inferred_count} inferred claim(s)")
     for i in r.issues:
         print(f"  {i.severity}: {i.code}: {i.message}")
+    reviewed = r.path.read_bytes()
     current = find_page_file(root, r.id)
     if current is not None:
         diff = difflib.unified_diff(
-            current.read_text().splitlines(), r.path.read_text().splitlines(), "wiki", "draft", lineterm=""
+            current.read_text().splitlines(), reviewed.decode("utf-8").splitlines(), "wiki", "draft", lineterm=""
         )
         print("\n".join(diff))
+    else:
+        print(reviewed.decode("utf-8"))
     decision = confirm(f"Promote drafts/{r.id}.md into the wiki?")
     if decision is None:
         return _needs_terminal(f"neumann promote {r.id}")
     if not decision:
         print("Not promoted.")
         return 1
+    if not r.path.is_file() or r.path.read_bytes() != reviewed:
+        raise WorkflowError("draft changed while awaiting approval; review it again")
     result = promote(root, r.id, today)
     print(f"Promoted to {result.path.relative_to(root)} ({result.kind}); index and log updated.")
     return 0
@@ -280,6 +288,7 @@ def _verify(args, root: Path, today: date, confirm) -> int:
     if path is None:
         print(f"no single page `{args.page}` under {root / 'wiki'}", file=sys.stderr)
         return 1
+    reviewed = path.read_bytes()
     page, _ = load_page(path, root)
     signals = check_freshness(page, load_config(root), today) if page else []
     print(f"{args.page}: {page.title if page else '(unreadable)'}")
@@ -291,6 +300,8 @@ def _verify(args, root: Path, today: date, confirm) -> int:
     if not decision:
         print("Not verified.")
         return 1
+    if not path.is_file() or path.read_bytes() != reviewed:
+        raise WorkflowError("page changed while awaiting approval; review it again")
     verify(root, args.page, human, today)
     print(f"Recorded human:{human} on {args.page}; sources re-anchored, review date reset, log updated.")
     return 0
@@ -376,8 +387,25 @@ def _learn(args, root: Path, today: date, confirm) -> int:
         for card in due[: args.limit]:
             print(f"{card.id}  [{card.concept}]  {card.question}")
         print(f"{len(due)} due" if due else "nothing due")
+    elif cmd == "stale":
+        stale = learner.stale_cards(root, now)
+        for card in stale:
+            print(f"{card.id}  [{card.concept}]  {card.question}")
+        print(f"{len(stale)} need review")
+    elif cmd == "revalidate":
+        card = learner.load_card(root, args.card)
+        revision = learner.require_revision(root, card.concept, now)
+        print(f"{card.id} [{card.concept}]\nQ: {card.question}\nA: {card.answer}")
+        decision = confirm(f"Have you checked this question and answer against {card.concept} as it is now?")
+        if decision is None:
+            return _needs_terminal(f"neumann learn revalidate {card.id}")
+        if not decision:
+            return 1
+        learner.revalidate(root, card, revision, datetime.now(timezone.utc))
+        print(f"{card.id}: revalidated")
     elif cmd == "show":
         card = learner.load_card(root, args.card)
+        learner.require_current(root, card, now)
         print(f"{card.id} [{card.concept}]{' (suspended)' if card.suspended else ''}")
         print(f"Q: {card.question}\nA: {card.answer}\ndue: {card.due.isoformat()}")
         if card.probe_for:
@@ -388,16 +416,16 @@ def _learn(args, root: Path, today: date, confirm) -> int:
     elif cmd == "misconception":
         print(learner.add_misconception(root, args.concept, args.belief, args.evidence, args.cause, now))
     elif cmd == "resolve":
-        learner.resolve_misconception(root, args.misconception)
+        learner.resolve_misconception(root, args.misconception, now)
         print(f"{args.misconception}: resolved")
     elif cmd == "suspend":
         learner.suspend(root, args.card)
         print(f"{args.card}: suspended")
     else:
-        print(f"{'concept':28} {'cards':>5} {'reviewed':>8} {'due':>4} {'recall':>7} {'lapses':>6} {'open':>4}")
+        print(f"{'concept':28} {'cards':>5} {'reviewed':>8} {'due':>4} {'stale':>5} {'recall':>7} {'lapses':>6} {'open':>4}")
         for s in learner.concept_status(root, now):
             recall = f"{s.recall:.0%}" if s.recall is not None else "-"
-            print(f"{s.concept:28} {s.cards:>5} {s.reviewed:>8} {s.due:>4} {recall:>7} {s.lapses:>6} {s.open_misconceptions:>4}")
+            print(f"{s.concept:28} {s.cards:>5} {s.reviewed:>8} {s.due:>4} {s.stale:>5} {recall:>7} {s.lapses:>6} {s.open_misconceptions:>4}")
     return 0
 
 

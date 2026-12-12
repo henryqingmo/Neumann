@@ -1,4 +1,4 @@
-# Wiki page schema (v0.1)
+# Wiki page schema (v0.2)
 
 This is the contract every page in a vault's `wiki/` must meet. `neumann lint` enforces the parts that can be checked without a model.
 
@@ -16,7 +16,7 @@ The field names follow Google's Open Knowledge Format (OKF) v0.2 where OKF has a
 | `skills/` | Vault-specific procedures (e.g. work-only how-tos) | You (agent proposes in `drafts/`) |
 | `evals/` | Known-answer questions | You |
 
-`wiki/index.md` and `wiki/log.md` are special files and carry no frontmatter.
+`wiki/index.md` and `wiki/log.md` are special files and carry no frontmatter. The page IDs `index` and `log` are reserved, including case variants.
 
 ## Page frontmatter
 
@@ -39,6 +39,7 @@ generated:                    # required: who wrote this page, and when
 verified:                     # optional list: who confirmed it, and when
   - by: human:henry
     at: 2026-12-12
+    page_revision: <sha256>   # set by verify, never supplied by drafts (ext)
 stale_after: 2027-03-12       # optional: page counts as stale on/after this date
 recorded_at: 2026-12-12       # optional (ext): when the vault learned this
 valid_from: 2026-04-04        # optional (ext): when the fact became true
@@ -85,6 +86,12 @@ Work vaults (`deployment = "work"`) must use `https://` pointers with `revision`
 
 There is no `trust` or `confidence` field. A page's trust is computed every time it is read, from `sources`, `verified`, `status`, `superseded_by` and the freshness signals. A stored score goes stale; a derived one can't. See `src/neumann/trust.py`.
 
+### Knowledge revisions
+
+A human verification applies only to the exact page revision that was checked. The CLI hashes the page ID, body and substantive frontmatter (including source versions). Changing tags, generation metadata, recording or access dates, verification history or the review clock alone leaves that revision intact. A promotion ignores draft-supplied verification records and retains the existing wiki history. An older verification without a revision remains in history and requires a fresh `neumann verify` to confirm the page.
+
+Cards reference the same revision. A card with a missing or mismatched revision, or a missing, invalid, retired, stale or unsourced page, is held out of quizzes and current recall. Use `neumann learn stale` to inspect these cards. After checking the page, use `neumann learn revalidate <card>` only if the question and answer still hold. Otherwise suspend it and add a replacement. The original schedule and review history are preserved.
+
 ## Review clock
 
 A vault's `neumann.toml` can set how long each page type stays fresh:
@@ -106,7 +113,7 @@ A vault is a git repository. `neumann promote` and `neumann verify` commit exact
 - **Lint** reports `wiki-uncommitted` (an error) for any page changed outside promote and verify.
 - **The pre-commit hook** (`neumann hooks install`) rejects a commit that changes a wiki page without a matching `wiki/log.md` entry, or that leaves the vault with lint errors.
 
-Both checks live in the vault, so they hold whichever agent tool writes to it. A person can still bypass the hook with `git commit --no-verify`; agents never do.
+These checks catch workflow mistakes across agent tools. They cannot authenticate the person responsible for a change or prevent writes by another process with access to the vault.
 
 `[inbox] max_drafts` caps the review queue: `neumann check` fails once `drafts/` holds more than that, so agents stop adding drafts until you've reviewed.
 

@@ -23,5 +23,5 @@ A draft becomes a wiki page only when the user runs `neumann promote` themselves
 
 ## Never
 
-- **Promote for the user.** Don't run `neumann promote` yourself or pipe `yes` into it. It refuses unless a person is at a terminal, and getting around that fakes the user's approval.
+- **Promote for the user.** Don't run `neumann promote` yourself or pipe `yes` into it. It requires interactive confirmation, and getting around that fakes the user's approval.
 - **Touch the wiki.** Don't move or copy files into `wiki/`, and don't edit `wiki/index.md` or `wiki/log.md`.

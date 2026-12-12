@@ -6,7 +6,13 @@ A personal engineering agent: one partner with three modes over four memory stor
 - **Mentor:** quizzes you with spaced repetition (FSRS) and tracks what you actually remember, from graded answers only. A per-topic dial sets how much it does for you and how much it teaches you.
 - **Engineer:** keeps task notes while it works. Only findings that would help on another task become wiki drafts, and it can propose skills from work that succeeded.
 
-Agents can write drafts, task notes and review records. Only you can promote a draft into the wiki, confirm a page, or turn a proposed skill into a real one. Those commands refuse to run unless a person is at a terminal, and each vault's git hook rejects anything else under `wiki/`.
+Agents can write drafts, task notes and review records. Review promotions and verifications yourself. These CLI actions require interactive confirmation. The vault hook checks lint and matching log entries. These guardrails catch mistakes, but a terminal does not authenticate the operator. Use separate permissions for untrusted tools.
+
+## Upgrading existing vaults
+
+- Existing records stay on disk. Page verification now covers a specific revision of the claims and evidence. Use `neumann verify <page>` after checking a legacy or changed page.
+- Run `neumann learn stale` to list cards held out of quizzes. Check each against `neumann read <page>`. If the answer still holds, run `neumann learn revalidate <card>` yourself to retain its schedule. Otherwise suspend the old card and create a replacement. Grading now requires a nonempty `--response`.
+- Promotion and verification refuse pending wiki edits or staged changes to the paths they need. Unrelated staged work stays separate. On ordinary write or commit failure the CLI restores affected files. Use one writer per vault. This recovery does not cover power loss or simultaneous edits.
 
 ## Layout
 
@@ -35,6 +41,15 @@ After pulling a change that adds a dependency, run `uv tool install --editable .
 `evals/questions.yaml` in each vault holds known-answer questions. To score a tool:
 1. Paste the output of `neumann eval questions answers.yaml` into it.
 2. Run `neumann eval grade answers.yaml --label <tool> --record`.
+
+By default, grading checks phrases with word boundaries and rejects simple direct negations. This is a lexical smoke test, so review reasoning and citations separately. For short facts use an exact match, which ignores capitalization and whitespace differences and accepts alternatives.
+
+```yaml
+- id: timeout
+  question: What is the request timeout?
+  match: exact
+  expect: ["60 seconds|1 minute"]
+```
 
 Scores accumulate in `evals/results.md`. Search (qmd) isn't needed until the index passes about 150 pages.
 

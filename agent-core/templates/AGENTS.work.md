@@ -20,4 +20,4 @@ Neumann's work-deployment memory. It lives only on company storage, and the agen
 - Cite raw evidence, never another wiki page. Link related pages in the body instead. `neumann cite` prints a correct source entry.
 - Tag your own reasoning `^[inferred]`.
 - Never add a `verified` entry. Only the user confirms pages, by running `neumann verify <id>`.
-- Don't edit `wiki/` directly, and never commit with `--no-verify`. Promote and verify commit their own changes, and the pre-commit hook rejects anything else under `wiki/`.
+- Don't edit `wiki/` directly, and never commit with `--no-verify`. Promote and verify commit their own changes, and the pre-commit hook checks lint and matching log entries.

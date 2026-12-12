@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from neumann.errors import GitError, WorkflowError
+from neumann.errors import WorkflowError
 
 PORTABLE_KEYS = {"name", "description"}  # the subset every agent tool reads
 CANDIDATE_DIRS = (".agents/skills", ".claude/skills")
@@ -80,7 +80,10 @@ def check_skill(folder: Path) -> list[str]:
 
 def promote_skill(root: Path, name: str, today: date) -> Path:
     """Move an approved skill draft into the vault's skills/ (and commit it, if the vault is a repo)."""
-    from neumann.vaultgit import commit_paths, is_repo
+    from neumann.vaultgit import vault_change
+
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+        raise WorkflowError("invalid skill name")
 
     draft = root / "drafts" / "skills" / name
     if not (draft / "SKILL.md").is_file():
@@ -89,13 +92,9 @@ def promote_skill(root: Path, name: str, today: date) -> Path:
     if problems:
         raise WorkflowError(f"drafts/skills/{name} isn't ready: " + "; ".join(problems))
     target = root / "skills" / name
-    if target.exists():
-        shutil.rmtree(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(draft), str(target))
-    if is_repo(root):
-        try:
-            commit_paths(root, [f"skills/{name}", f"drafts/skills/{name}"], f"skill: {name} ({today.isoformat()})")
-        except GitError as exc:
-            raise WorkflowError(f"the skill was moved but committing it failed: {exc}") from exc
+    with vault_change(root, [target, draft], f"skill: {name} ({today.isoformat()})"):
+        if target.exists():
+            shutil.rmtree(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(draft), str(target))
     return target

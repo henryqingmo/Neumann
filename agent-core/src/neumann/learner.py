@@ -13,14 +13,16 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import fsrs
 
 from neumann.errors import WorkflowError
-from neumann.page import read_frontmatter, write_frontmatter
-from neumann.vault import find_page_file
+from neumann.freshness import check_freshness
+from neumann.page import load_page, read_frontmatter, write_frontmatter
+from neumann.trust import Trust, derive_trust
+from neumann.vault import find_page_file, load_config
 
 RATINGS = {"again": fsrs.Rating.Again, "hard": fsrs.Rating.Hard, "good": fsrs.Rating.Good, "easy": fsrs.Rating.Easy}
 _SCHEDULER = fsrs.Scheduler(enable_fuzzing=False)  # FSRS-6 defaults; a 12-week deck can't fit personal ones
@@ -36,6 +38,7 @@ class LearnerCard:
     suspended: bool
     state: fsrs.Card
     path: Path
+    page_revision: str | None
 
     @property
     def due(self) -> datetime:
@@ -51,6 +54,7 @@ class ConceptStatus:
     recall: float | None  # mean retrievability of reviewed cards now; None until something is reviewed
     lapses: int
     open_misconceptions: int
+    stale: int
 
 
 def _dir(root: Path, kind: str) -> Path:
@@ -69,6 +73,43 @@ def _require_concept(root: Path, concept: str) -> None:
         raise WorkflowError(f"`{concept}` is not a wiki page; cards and misconceptions belong to a wiki concept")
 
 
+def _revision(root: Path, concept: str, now: datetime) -> str | None:
+    path = find_page_file(root, concept)
+    if path is None:
+        return None
+    page, issues = load_page(path, root)
+    if page is None or any(i.severity == "error" for i in issues):
+        return None
+    signals = check_freshness(page, load_config(root), now.date())
+    if derive_trust(page, signals) not in (Trust.CONFIRMED, Trust.SOURCED):
+        return None
+    return page.revision
+
+
+def require_revision(root: Path, concept: str, now: datetime) -> str:
+    revision = _revision(root, concept, now)
+    if not revision:
+        raise WorkflowError(f"check wiki page `{concept}` first; cards need current, sourced knowledge")
+    return revision
+
+
+def require_current(root: Path, card: LearnerCard, now: datetime) -> None:
+    if not card.page_revision or card.page_revision != _revision(root, card.concept, now):
+        raise WorkflowError(f"card `{card.id}` needs review; see `neumann learn stale`")
+
+
+def _stale_ids(root: Path, cards: list[LearnerCard], now: datetime) -> set[str]:
+    # Check the evidence once per concept even if a page has many cards.
+    revisions = {name: _revision(root, name, now) for name in {c.concept for c in cards}}
+    return {c.id for c in cards if not c.page_revision or c.page_revision != revisions[c.concept]}
+
+
+def stale_cards(root: Path, now: datetime) -> list[LearnerCard]:
+    cards = [c for c in all_cards(root) if not c.suspended]
+    stale = _stale_ids(root, cards, now)
+    return [c for c in cards if c.id in stale]
+
+
 def _rating(name: str | None) -> str | None:
     if name is not None and name not in RATINGS:
         raise WorkflowError(f"rating `{name}` is not one of {', '.join(RATINGS)}")
@@ -79,13 +120,13 @@ def _rating(name: str | None) -> str | None:
 
 
 def add_card(root: Path, concept: str, question: str, answer: str, now: datetime, probe_for: str | None = None) -> str:
-    _require_concept(root, concept)
+    revision = require_revision(root, concept, now)
     if probe_for is not None and not (_dir(root, "misconceptions") / f"{probe_for}.md").exists():
         raise WorkflowError(f"no misconception `{probe_for}` to probe")
     folder = _dir(root, "cards")
     card_id = _next_id(folder, concept)
     state = fsrs.Card(card_id=int(now.timestamp() * 1000), due=now)
-    fm = {"concept": concept, "question": question, "answer": answer, "created": now.isoformat(),
+    fm = {"concept": concept, "page_revision": revision, "question": question, "answer": answer, "created": now.isoformat(),
           "probe_for": probe_for, "suspended": False, "fsrs": state.to_dict()}
     write_frontmatter(folder / f"{card_id}.md", fm, "")
     if probe_for is not None:
@@ -99,7 +140,7 @@ def load_card(root: Path, card_id: str) -> LearnerCard:
         raise WorkflowError(f"no card `{card_id}`")
     fm, _ = read_frontmatter(path)
     return LearnerCard(card_id, fm["concept"], fm["question"], fm["answer"], fm.get("probe_for"),
-                       bool(fm.get("suspended")), fsrs.Card.from_dict(fm["fsrs"]), path)
+                       bool(fm.get("suspended")), fsrs.Card.from_dict(fm["fsrs"]), path, fm.get("page_revision"))
 
 
 def all_cards(root: Path) -> list[LearnerCard]:
@@ -109,7 +150,15 @@ def all_cards(root: Path) -> list[LearnerCard]:
 
 def due_cards(root: Path, now: datetime) -> list[LearnerCard]:
     due = [c for c in all_cards(root) if not c.suspended and c.due <= now]
-    return sorted(due, key=lambda c: (c.due, c.id))
+    stale = _stale_ids(root, due, now)
+    return sorted((c for c in due if c.id not in stale), key=lambda c: (c.due, c.id))
+
+
+def revalidate(root: Path, card: LearnerCard, revision: str, now: datetime) -> None:
+    """Bind the reviewed answer to current evidence without modifying its FSRS history."""
+    if load_card(root, card.id) != card or require_revision(root, card.concept, now) != revision:
+        raise WorkflowError("card or page changed while awaiting approval; check it again")
+    _update(card.path, page_revision=revision)
 
 
 def suspend(root: Path, card_id: str) -> None:
@@ -122,6 +171,11 @@ def review(root: Path, card_id: str, rating: str, now: datetime,
     _rating(rating)
     _rating(proposed)
     card = load_card(root, card_id)
+    require_current(root, card, now)
+    if card.suspended:
+        raise WorkflowError(f"card `{card.id}` is suspended")
+    if not response or not response.strip():
+        raise WorkflowError("a graded review requires the user's actual response")
     state, _log = _SCHEDULER.review_card(card.state, RATINGS[rating], now)
     _update(card.path, fsrs=state.to_dict())
     entry = {"card": card_id, "concept": card.concept, "at": now.isoformat(), "rating": rating,
@@ -154,13 +208,15 @@ def misconceptions(root: Path) -> list[dict]:
     return [{"id": p.stem, **read_frontmatter(p)[0]} for p in sorted(folder.glob("*.md"))] if folder.is_dir() else []
 
 
-def resolve_misconception(root: Path, mid: str) -> None:
+def resolve_misconception(root: Path, mid: str, now: datetime | None = None) -> None:
     path = root / "learner" / "misconceptions" / f"{mid}.md"
     if not path.exists():
         raise WorkflowError(f"no misconception `{mid}`")
     fm, _ = read_frontmatter(path)
     if not fm.get("probe"):
         raise WorkflowError(f"`{mid}` has no probe card yet; add one with `neumann learn add --probe-for {mid}`")
+    probe = load_card(root, fm["probe"])
+    require_current(root, probe, now or datetime.now(UTC))
     created = datetime.fromisoformat(fm["created"])
     attempts = [r for r in reviews(root) if r["card"] == fm["probe"] and datetime.fromisoformat(r["at"]) >= created]
     if not attempts or attempts[-1]["rating"] not in ("good", "easy"):
@@ -173,10 +229,12 @@ def resolve_misconception(root: Path, mid: str) -> None:
 
 def concept_status(root: Path, now: datetime) -> list[ConceptStatus]:
     cards, log, open_mis = all_cards(root), reviews(root), misconceptions(root)
+    stale = _stale_ids(root, cards, now)
     result = []
     for concept in sorted({c.concept for c in cards} | {m["concept"] for m in open_mis}):
         mine = [c for c in cards if c.concept == concept]
-        reviewed = [c for c in mine if c.state.last_review is not None]
+        active = [c for c in mine if c.id not in stale and not c.suspended]
+        reviewed = [c for c in active if c.state.last_review is not None]
         recall = (
             sum(_SCHEDULER.get_card_retrievability(c.state, now) for c in reviewed) / len(reviewed)
             if reviewed else None
@@ -185,7 +243,8 @@ def concept_status(root: Path, now: datetime) -> list[ConceptStatus]:
             concept=concept,
             cards=len(mine),
             reviewed=len(reviewed),
-            due=sum(1 for c in mine if not c.suspended and c.due <= now),
+            due=sum(1 for c in active if c.due <= now),
+            stale=sum(1 for c in mine if c.id in stale and not c.suspended),
             recall=recall,
             lapses=sum(1 for r in log if r["concept"] == concept and r["rating"] == "again"),
             open_misconceptions=sum(1 for m in open_mis if m["concept"] == concept and m.get("status") == "open"),
