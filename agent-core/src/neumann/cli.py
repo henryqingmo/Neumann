@@ -20,7 +20,7 @@ import yaml
 from neumann.freshness import check_freshness
 from neumann.lint import lint_vault
 from neumann.page import load_page
-from neumann.skills import default_skill_dirs, link_skills, skills_source
+from neumann.skills import check_skill, default_skill_dirs, link_skills, promote_skill, skills_source
 from neumann.trust import derive_trust
 from neumann.vault import (
     VaultNotFound,
@@ -66,8 +66,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("resource")
     p.add_argument("--id", help="source id (default: derived from the resource)")
     sub.add_parser("schema", help="print the wiki page schema")
-    p = sub.add_parser("skills", help="install agent-core skills into agent tools")
-    p.add_argument("action", choices=["link"])
+    p = sub.add_parser("skills", parents=[vault], help="link skills into agent tools; check and promote skill drafts")
+    p.add_argument("action", choices=["link", "check", "promote"])
+    p.add_argument("name", nargs="?", help="skill draft name (check, promote)")
     p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: those that exist)")
     p = sub.add_parser("instructions", help="add Neumann's short block to each agent tool's global instructions")
     p.add_argument("action", choices=["install"])
@@ -121,7 +122,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     if args.command == "schema":
         print(SCHEMA.read_text(encoding="utf-8"), end="")
         return 0
-    if args.command == "skills":
+    if args.command == "skills" and args.action == "link":
         return _skills(args)
     if args.command == "init":
         return _init(args)
@@ -149,6 +150,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "eval": _eval,
         "learn": _learn,
         "dial": _dial,
+        "skills": _skill_drafts,
     }[args.command]
     try:
         return handler(args, root, date.today(), confirm or _ask_human)
@@ -301,7 +303,12 @@ def _skills(args) -> int:
     if not targets:
         print("neumann: no skill folders found; pass --dir", file=sys.stderr)
         return 2
-    for name, target, status in link_skills(skills_source(), targets):
+    sources = [skills_source()]
+    try:
+        sources.append(resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home()).resolve() / "skills")
+    except VaultNotFound:
+        pass  # no vault configured: link the shared skills only
+    for name, target, status in link_skills(sources, targets):
         print(f"{name:20} {target}  {status}")
     return 0
 
@@ -388,6 +395,35 @@ def _learn(args, root: Path, today: date, confirm) -> int:
         for s in learner.concept_status(root, now):
             recall = f"{s.recall:.0%}" if s.recall is not None else "-"
             print(f"{s.concept:28} {s.cards:>5} {s.reviewed:>8} {s.due:>4} {recall:>7} {s.lapses:>6} {s.open_misconceptions:>4}")
+    return 0
+
+
+def _skill_drafts(args, root: Path, today: date, confirm) -> int:
+    drafts = root / "drafts" / "skills"
+    if args.action == "check":
+        names = [args.name] if args.name else sorted(d.name for d in drafts.iterdir() if d.is_dir()) if drafts.is_dir() else []
+        bad = 0
+        for name in names:
+            problems = check_skill(drafts / name)
+            bad += bool(problems)
+            print(f"{name}: {'OK' if not problems else '; '.join(problems)}")
+        print("no skill drafts" if not names else f"{len(names) - bad}/{len(names)} ready")
+        return 1 if bad else 0
+    if not args.name:
+        print("neumann: `skills promote` needs a skill name", file=sys.stderr)
+        return 2
+    problems = check_skill(drafts / args.name)
+    if problems:
+        print(f"neumann: {args.name} isn't ready: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    print((drafts / args.name / "SKILL.md").read_text(encoding="utf-8"))
+    decision = confirm(f"Promote drafts/skills/{args.name} into this vault's skills?")
+    if decision is None:
+        return _needs_terminal(f"neumann skills promote {args.name}")
+    if not decision:
+        print("Not promoted.")
+        return 1
+    print(f"Promoted to {promote_skill(root, args.name, today).relative_to(root)}. Run `neumann skills link` to install it.")
     return 0
 
 
