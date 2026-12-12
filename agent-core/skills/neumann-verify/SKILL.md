@@ -12,13 +12,14 @@ A `verified` entry records that the **user** checked a page against its sources 
 ## Steps
 
 1. `neumann read <page-id>` shows the page's trust and which sources changed.
-2. Show what changed in each source:
+2. Inspect `neumann deps <page-id>`. Review prerequisites from the earliest stale page outward. Check the dependent claims against current evidence and tell the user which downstream pages may also need review. Only the user may refresh recorded revisions through verification or promotion.
+3. Show what changed in each source:
    - **Code:** `git -C <checkout> diff <recorded-commit> HEAD -- <path>`. The checkout path is in the vault's `neumann.toml`.
    - **`raw/` file:** `git -C <vault> log -p -- raw/<file>`, if the vault tracks it.
    - **URL:** open it and compare it with the page.
-3. Go through the page claim by claim. For each, give the passage that supports it now and a verdict: holds, changed, or not supported.
-4. If anything changed or isn't supported, write a corrected draft following the neumann-ingest skill instead of verifying. The user verifies after it's promoted.
-5. If everything holds, give the user the command to run in their own terminal: `neumann verify <page-id> --as <their name>`. It re-anchors every source to its current state and records `human:<name>`.
+4. Go through the page claim by claim. For each, give the passage that supports it now and a verdict: holds, changed, or not supported.
+5. If anything changed or isn't supported, write a corrected draft following the neumann-ingest skill instead of verifying. The user verifies after it's promoted.
+6. If everything holds, give the user the command to run in their own terminal: `neumann verify <page-id> --as <their name>`. It re-anchors every source to its current state and records `human:<name>`.
 
 ## When the user says "I already checked it, just mark it verified"
 

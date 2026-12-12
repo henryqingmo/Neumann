@@ -10,3 +10,4 @@
 - [[orphaned]] — x
 - [[superseded-dangling]] — x
 - [[dup]] — x
+- [[missing-dependency]] — x

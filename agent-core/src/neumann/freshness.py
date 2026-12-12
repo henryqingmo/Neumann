@@ -9,22 +9,37 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from collections import defaultdict, deque
+from graphlib import CycleError, TopologicalSorter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from neumann.page import Page, Source
-from neumann.vault import VaultConfig
+from neumann.errors import WorkflowError
+from neumann.page import Page, Source, load_page
+from neumann.vault import VaultConfig, page_files
 
 
 @dataclass(frozen=True)
 class Signal:
-    kind: str  # "expired" | "source-changed" | "source-missing" | "repo-unknown"
+    kind: str
     source_id: str | None
     message: str
 
 
-def check_freshness(page: Page, config: VaultConfig, today: date) -> list[Signal]:
+def check_freshness(page: Page, config: VaultConfig, today: date, *,
+                    graph: DependencyGraph | None = None, refresh: bool = False) -> list[Signal]:
+    signals = _local_signals(page, config, today)
+    if page.depends_on:
+        graph = graph or DependencyGraph(config, today)
+        try:
+            graph.pins(page, refresh=refresh)
+        except WorkflowError as exc:
+            signals.append(Signal("dependency-stale", None, str(exc)))
+    return signals
+
+
+def _local_signals(page: Page, config: VaultConfig, today: date) -> list[Signal]:
     signals: list[Signal] = []
     if page.stale_after is not None and today >= page.stale_after:
         signals.append(Signal("expired", None, f"stale_after {page.stale_after} has passed"))
@@ -63,3 +78,83 @@ def _check_repo(source: Source, repos: dict[str, Path]) -> list[Signal]:
 def _git_ok(checkout: Path, *args: str) -> bool:
     result = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True)
     return result.returncode == 0
+
+
+class DependencyGraph:
+    """One command's view of the vault. Only follow explicit knowledge dependencies."""
+
+    def __init__(self, config: VaultConfig, today: date):
+        self.config = config
+        self.today = today
+        self.paths = defaultdict(list)
+        for path in page_files(config.root):
+            self.paths[path.stem].append(path)
+        self._pages = {}
+        self._signals = {}
+
+    def page(self, name: str) -> Page:
+        if len(self.paths.get(name, [])) != 1:
+            raise WorkflowError(f"{name}: missing or ambiguous wiki page")
+        if name not in self._pages:
+            page, issues = load_page(self.paths[name][0], self.config.root)
+            if page is None or any(i.severity == "error" for i in issues):
+                raise WorkflowError(f"{name}: invalid wiki page")
+            self._pages[name] = page
+        return self._pages[name]
+
+    def pins(self, page: Page, *, refresh: bool = False) -> dict[str, str]:
+        """Validate the reachable graph. Only the page being approved may refresh its pins."""
+        if not page.depends_on:
+            return {}
+        pages = {page.id: page}
+        pending = deque([page])
+        while pending:
+            owner = pending.popleft()
+            for name in owner.depends_on:
+                if name not in pages:
+                    try:
+                        pages[name] = self.page(name)
+                    except WorkflowError as exc:
+                        raise WorkflowError(f"{owner.id} depends on {exc}") from exc
+                    pending.append(pages[name])
+        try:
+            order = TopologicalSorter({key: p.depends_on for key, p in pages.items()}).static_order()
+            for key in order:
+                node = pages[key]
+                if key != page.id:
+                    if node.status != "stable" or node.superseded_by or not node.sources:
+                        raise WorkflowError(f"{key}: dependency is retired, a draft or unsourced")
+                    if key not in self._signals:
+                        self._signals[key] = _local_signals(node, self.config, self.today)
+                    if self._signals[key]:
+                        raise WorkflowError(f"{key}: {self._signals[key][0].message}")
+                if key != page.id or not refresh:
+                    for dep in node.depends_on:
+                        if node.dependency_revisions.get(dep) != pages[dep].revision:
+                            raise WorkflowError(f"{key} needs review: dependency {dep} changed or has no recorded revision")
+        except CycleError as exc:
+            raise WorkflowError("dependency cycle: " + " -> ".join(exc.args[1])) from exc
+        return {name: pages[name].revision for name in page.depends_on}
+
+    def affected(self, name: str) -> dict[str, int]:
+        """Shortest downstream distance, including references to a missing prerequisite."""
+        reverse = defaultdict(set)
+        for key in self.paths:
+            try:
+                page = self.page(key)
+            except WorkflowError:
+                continue  # malformed or ambiguous pages are reported by lint
+            for parent in page.depends_on:
+                reverse[parent].add(key)
+        if name not in self.paths and name not in reverse:
+            raise WorkflowError(f"unknown wiki page: {name}")
+        distances = {name: 0}
+        queue = deque([name])
+        while queue:
+            key = queue.popleft()
+            for child in sorted(reverse[key]):
+                if child not in distances:
+                    distances[child] = distances[key] + 1
+                    queue.append(child)
+        del distances[name]
+        return distances

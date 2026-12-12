@@ -79,7 +79,7 @@ def test_no_vault_anywhere_is_an_error(tmp_path):
 def test_lint_fails_when_there_are_errors(capsys):
     assert main(["lint", "--vault", str(PLANTED), "--json"]) == 1
     issues = json.loads(capsys.readouterr().out)
-    assert len(issues) == 11
+    assert len(issues) == 12
     assert ("wiki-cites-wiki", "error", "cites-wiki") in [(i["code"], i["severity"], i["page"]) for i in issues]
 
 

@@ -1,4 +1,4 @@
-# Wiki page schema (v0.2)
+# Wiki page schema (v0.3)
 
 This is the contract every page in a vault's `wiki/` must meet. `neumann lint` enforces the parts that can be checked without a model.
 
@@ -45,6 +45,7 @@ recorded_at: 2026-12-12       # optional (ext): when the vault learned this
 valid_from: 2026-04-04        # optional (ext): when the fact became true
 superseded_by: newer-page     # optional (ext): id of the page that replaces this one
 tags: []                      # optional
+depends_on: []                # optional list of prerequisite page IDs (ext)
 ---
 ```
 
@@ -61,6 +62,14 @@ A page's **id is its filename without `.md`**. Obsidian resolves `[[links]]` by 
 Anything else is invalid. In particular, **a wiki page can never be a source**: `wiki/…`, `drafts/…` and `[[…]]` resources are rejected. Link related pages in the body instead. Links are navigation, not evidence.
 
 Work vaults (`deployment = "work"`) must use `https://` pointers with `revision` or `last_modified`, never copies in `raw/`. Lint enforces this with `work-raw-copy` (an error) and `work-url-unversioned` (a warning).
+
+## Page dependencies
+
+Use `depends_on: [retry-policy, request-timeout]` only when a change in a prerequisite could invalidate the page. Continue citing the original evidence for each claim. Ordinary `[[links]]` remain navigational. Each dependency must be a unique bare ID of an existing, current, sourced wiki page. Promote prerequisites first. Cycles are rejected.
+
+Promotion and verification record `dependency_revisions`, a CLI-managed mapping from each direct prerequisite to its checked revision. The mapping participates in the dependent page's fingerprint. A missing pin, revision mismatch, unusable prerequisite or stale upstream evidence puts the dependent and all its downstream pages on hold. This is computed locally on read. No cascading edits occur.
+
+Use `neumann deps <id>` to inspect prerequisites and affected pages. Work from the upstream problem outwards, checking each page before verifying it or promoting a correction. Recheck cards separately. Existing pages without dependencies need no migration.
 
 ## Page types
 
