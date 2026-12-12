@@ -50,7 +50,7 @@ Until you have answers, keep using only the tools your team already uses.
 |---|---|
 | Internal documents are cited by URL with a revision or last-modified date, never copied into `raw/` | lint: `work-raw-copy` (error), `work-url-unversioned` (warning) |
 | No logs, metrics or user data anywhere in the vault | The work `AGENTS.md`. Nothing can detect this mechanically, so it's on the agent and on your review |
-| Wiki pages change only through `neumann promote` and `neumann verify` | lint `wiki-uncommitted` and the pre-commit hook, as in every vault |
+| Review wiki changes with `neumann promote` and `neumann verify` | Interactive prompts, lint and matching log checks catch accidental changes. Identity and access control depend on the host environment |
 | Nothing leaves the work vault | The work `AGENTS.md`, and keeping the vault off personal storage |
 
 ## When the internship ends

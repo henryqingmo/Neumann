@@ -39,5 +39,5 @@ The full detail is in `neumann schema`.
 
 ## Common mistakes
 
-- **Promoting.** Don't offer to promote, and don't move files into `wiki/` yourself. Promotion is the user's decision, and `neumann promote` refuses to run unless a person is at a terminal.
+- **Promoting.** Don't offer to promote, and don't move files into `wiki/` yourself. Promotion is the user's decision, and `neumann promote` requires interactive confirmation.
 - **Citing what you didn't read.** Only cite sources you actually read in this session.

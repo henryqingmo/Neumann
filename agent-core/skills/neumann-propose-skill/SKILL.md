@@ -44,5 +44,5 @@ A skill changes how every agent tool behaves from now on, so you only ever **pro
 ## Never
 
 - Write into `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills` or the vault's `skills/` yourself.
-- Run `neumann skills promote`. It refuses unless a person is at a terminal.
+- Run `neumann skills promote`. It requires interactive confirmation.
 - Save the procedure only in your own memory or notes. No other agent tool would ever see it.

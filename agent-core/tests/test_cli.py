@@ -197,3 +197,15 @@ def test_cite_rejects_a_wiki_page(tmp_path, capsys):
 def test_schema_prints_the_page_contract(capsys):
     assert main(["schema"]) == 0
     assert "# Wiki page schema" in capsys.readouterr().out
+
+
+def test_promotion_refuses_a_draft_changed_during_confirmation(tmp_path):
+    vault = make_vault(tmp_path, drafts={"c": CONCEPT})
+    path = vault / "drafts/c.md"
+
+    def change_draft(_):
+        path.write_text(CONCEPT + "Additional claim.\n")
+        return True
+
+    assert main(["promote", "c", "--vault", str(vault)], confirm=change_draft) == 1
+    assert path.exists() and not (vault / "wiki/c.md").exists()

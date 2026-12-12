@@ -129,3 +129,23 @@ def test_record_appends_a_results_row(tmp_path):
     record(vault, "claude", grade(questions, {}), TODAY)
     rows = [l for l in (vault / "evals" / "results.md").read_text().splitlines() if l.startswith("| 2026")]
     assert rows == ["| 2026-12-12 | codex | 1/2 | tuned |", "| 2026-12-12 | claude | 0/2 | plain-fsrs7, tuned |"]
+
+
+@pytest.mark.parametrize("answer", ["It is definitely not 60 seconds.", "160 seconds", "0.60 seconds", "60 secondsx"])
+def test_grade_rejects_negation_and_substring_collisions(tmp_path, answer):
+    q = load_questions(eval_vault(tmp_path))[0]
+    q.expect = ["60 seconds"]
+    assert not grade([q], {q.id: answer})[0].passed
+
+
+def test_exact_grade_accepts_only_the_whole_answer(tmp_path):
+    vault = eval_vault(tmp_path)
+    path = vault / "evals/questions.yaml"
+    path.write_text(yaml.safe_dump([dict(id="timeout", question="Timeout?", expect=["60 seconds|1 minute"], match="exact")]))
+    questions = load_questions(vault)
+    assert grade(questions, {"timeout": "  1 MINUTE "})[0].passed
+    assert not grade(questions, {"timeout": "60 seconds is incorrect."})[0].passed
+    assert "60 seconds" not in render_prompt(questions, path)
+    path.write_text(yaml.safe_dump([dict(id="invalid", question="Q?", expect=["x|"])]))
+    with pytest.raises(WorkflowError):
+        load_questions(vault)

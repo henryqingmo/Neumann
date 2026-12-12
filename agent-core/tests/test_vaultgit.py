@@ -1,7 +1,7 @@
 """A vault under git: init, promote/verify commit their own changes, direct wiki edits are caught."""
 
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -105,3 +105,116 @@ def test_hook_accepts_changes_outside_the_wiki(vault):
     (vault / "tasks" / "note.md").write_text("task notes\n")
     git(vault, "add", "tasks/note.md")
     assert pre_commit_problems(vault, TODAY) == []
+
+
+def snapshot(root):
+    return (
+        git(root, "rev-parse", "HEAD"),
+        git(root, "diff", "--cached", "--binary"),
+        {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git" not in p.parts},
+    )
+
+
+def stage_unrelated(vault):
+    note = vault / "tasks/unrelated.md"
+    note.write_text("staged\n")
+    git(vault, "add", "tasks/unrelated.md")
+    note.write_text("unstaged\n")
+    return git(vault, "diff", "--cached")
+
+
+def test_promote_and_verify_leave_partial_staging_alone(vault):
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Claim.[^web]\n")
+    staged = stage_unrelated(vault)
+    promote(vault, "idea", TODAY)
+    verify(vault, "idea", "henry", TODAY)
+    assert git(vault, "diff", "--cached") == staged
+    assert (vault / "tasks/unrelated.md").read_text() == "unstaged\n"
+    assert "tasks/unrelated.md" not in git(vault, "ls-tree", "-r", "HEAD")
+
+
+@pytest.mark.parametrize("operation", ["new", "update", "verify", "skill"])
+def test_failed_commit_preserves_worktree_index_and_head(vault, operation):
+    from neumann.skills import promote_skill
+
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Claim.[^web]\n")
+    if operation != "new":
+        promote(vault, "idea", TODAY)
+    if operation == "update":
+        draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Updated.[^web]\n")
+        git(vault, "add", "drafts/idea.md")
+        git(vault, "commit", "-qm", "Track the draft")
+    if operation == "skill":
+        for folder in ("skills", "drafts/skills"):
+            path = vault / folder / "example"
+            path.mkdir(parents=True)
+            (path / "SKILL.md").write_text(f"---\nname: example\ndescription: {folder}\n---\n")
+    stage_unrelated(vault)
+    (vault / ".git/hooks/pre-commit").write_text("#!/bin/sh\necho rejected >&2\nexit 1\n")
+    before = snapshot(vault)
+    with pytest.raises(WorkflowError, match="rejected"):
+        if operation == "skill":
+            promote_skill(vault, "example", TODAY)
+        elif operation == "verify":
+            verify(vault, "idea", "henry", TODAY)
+        else:
+            promote(vault, "idea", TODAY)
+    assert snapshot(vault) == before
+
+
+def test_preexisting_wiki_changes_are_never_swept_in(vault):
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Claim.[^web]\n")
+    (vault / "wiki/log.md").write_text("pending work\n")
+    before = snapshot(vault)
+    with pytest.raises(WorkflowError, match="uncommitted"):
+        promote(vault, "idea", TODAY)
+    assert snapshot(vault) == before
+
+
+def test_promote_includes_deletion_of_an_already_tracked_draft(vault):
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Claim.[^web]\n")
+    git(vault, "add", "drafts/idea.md")
+    git(vault, "commit", "-qm", "Back up draft")
+    promote(vault, "idea", TODAY)
+    assert not git(vault, "ls-tree", "HEAD", "--", "drafts/idea.md")
+    assert not git(vault, "status", "--porcelain")
+
+
+def test_partially_staged_draft_is_preserved(vault):
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Claim.[^web]\n")
+    git(vault, "add", "drafts/idea.md")
+    draft(vault, "idea", [{"id": "web", "resource": "https://example.com"}], "Changed.[^web]\n")
+    before = snapshot(vault)
+    with pytest.raises(WorkflowError, match="staged"):
+        promote(vault, "idea", TODAY)
+    assert snapshot(vault) == before
+
+
+def test_changed_timeout_invalidates_confirmation_and_quiz_together(vault):
+    from neumann.learner import add_card, due_cards, review, stale_cards
+    from neumann.page import load_page
+    from neumann.trust import Trust, derive_trust
+
+    now = datetime(2026, 12, 12, 12, tzinfo=UTC)
+    source = {"id": "doc", "resource": "https://example.org/api", "revision": "v1"}
+    draft(vault, "timeout", [source], "Timeout is 30 seconds.[^doc]\n")
+    promote(vault, "timeout", TODAY)
+    page = verify(vault, "timeout", "reviewer", TODAY)
+    card = add_card(vault, "timeout", "Timeout?", "30 seconds", now)
+    assert [c.id for c in due_cards(vault, now)] == [card]
+    assert derive_trust(load_page(page, vault)[0], []) is Trust.CONFIRMED
+
+    update = page.read_text().replace("30 seconds", "60 seconds").replace("v1", "v2")
+    (vault / "drafts/timeout.md").write_text(update)
+    promote(vault, "timeout", TODAY)
+    assert derive_trust(load_page(page, vault)[0], []) is Trust.SOURCED
+    assert not due_cards(vault, now)
+    assert [c.id for c in stale_cards(vault, now)] == [card]
+    with pytest.raises(WorkflowError, match="needs review"):
+        review(vault, card, "again", now, response="60 seconds")
+
+    verify(vault, "timeout", "reviewer", TODAY)
+    assert derive_trust(load_page(page, vault)[0], []) is Trust.CONFIRMED
+    assert not due_cards(vault, now)
+    assert not (vault / "learner/reviews.jsonl").exists()
+    assert not git(vault, "status", "--porcelain", "--", "wiki")

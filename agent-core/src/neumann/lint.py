@@ -105,7 +105,7 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
             issue("log-format", "log", f"headings must be `## [YYYY-MM-DD] op | title`; bad: {bad}")
 
     if config.deployment == "work":
-        issues.extend(_work_issues(root, pages.values()))
+        issues.extend(work_issues(root, pages.values()))
 
     if check_git and is_repo(root):
         for path in uncommitted_wiki(root):
@@ -119,7 +119,7 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
     return sorted(issues, key=lambda i: (i.page, i.code))
 
 
-def _work_issues(root: Path, pages) -> list[Issue]:
+def work_issues(root: Path, pages) -> list[Issue]:
     """A work vault cites internal documents by pointer, never by copy, and wants a version on each."""
     found = []
     for page in pages:

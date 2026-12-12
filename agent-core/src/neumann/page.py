@@ -6,6 +6,7 @@ links, index, freshness) live in lint.py and freshness.py.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -51,6 +52,7 @@ class Issue:
 class Actor:
     by: str
     at: date
+    page_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,10 +86,24 @@ class Page:
     valid_from: date | None = None
     superseded_by: str | None = None
     tags: list[str] = field(default_factory=list)
+    revision: str = ""
     body: str = ""
     citations: set[str] = field(default_factory=set)
     links: set[str] = field(default_factory=set)
     inferred_count: int = 0
+
+
+def page_revision(page_id: str, fm: dict, body: str) -> str:
+    """Fingerprint the claims and evidence independently of the review lifecycle."""
+    ignored = {"verified", "stale_after", "generated", "recorded_at", "tags"}
+    content = {k: v for k, v in fm.items() if k not in ignored}
+    if isinstance(content.get("sources"), list):
+        content["sources"] = [
+            {k: v for k, v in source.items() if k != "accessed"} if isinstance(source, dict) else source
+            for source in content["sources"]
+        ]
+    canonical = yaml.safe_dump([page_id, content, body], sort_keys=True, allow_unicode=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
@@ -114,12 +130,13 @@ def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
 
     page = Page(id=page_id, path=path.relative_to(vault_root), body=text[match.end():])
 
+    page.revision = page_revision(page_id, fm, page.body)
     for name in REQUIRED:
         if name not in fm:
             issue("field-missing", f"required field `{name}` is missing")
 
     page.type = fm.get("type")
-    if "type" in fm and page.type not in PAGE_TYPES:
+    if "type" in fm and (not isinstance(page.type, str) or page.type not in PAGE_TYPES):
         issue("field-invalid", f"type `{page.type}` is not one of {sorted(PAGE_TYPES)}")
 
     for name in ("title", "summary"):
@@ -129,7 +146,7 @@ def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
         setattr(page, name, value if isinstance(value, str) else None)
 
     status = fm.get("status", "stable")
-    if status not in LIFECYCLE:
+    if not isinstance(status, str) or status not in LIFECYCLE:
         issue("field-invalid", f"status `{status}` is not one of {sorted(LIFECYCLE)}")
     else:
         page.status = status
@@ -253,7 +270,7 @@ def _classify(resource: str) -> tuple[str, str | None, str | None]:
     if resource.startswith("repo://"):
         m = _REPO.match(resource)
         return ("repo", m.group(1), m.group(2)) if m else ("invalid", None, None)
-    if local.startswith("raw/") and len(local) > len("raw/"):
+    if local.startswith("raw/") and len(local) > len("raw/") and ".." not in Path(local).parts:
         return "raw", None, local
     return "invalid", None, None
 
@@ -290,7 +307,7 @@ def _actor(value) -> Actor | None:
     by, at = value.get("by"), _as_date(value.get("at"))
     if not (isinstance(by, str) and by.strip()) or at is None:
         return None
-    return Actor(by=by.strip(), at=at)
+    return Actor(by=by.strip(), at=at, page_revision=value.get("page_revision"))
 
 
 def _as_date(value) -> date | None:

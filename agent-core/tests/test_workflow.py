@@ -208,7 +208,7 @@ def test_verify_reanchors_changed_sources_and_records_the_human(vault):
 
     page = loaded(path, vault.root)
     assert check_freshness(page, config, TODAY) == []
-    assert page.verified[-1] == Actor("human:henry", TODAY)
+    assert page.verified[-1] == Actor("human:henry", TODAY, page.revision)
     assert derive_trust(page, []) is Trust.CONFIRMED
     sources = {s.id: s for s in page.sources}
     assert sources["talk"].sha256 == hashlib.sha256(b"v2\n").hexdigest()
@@ -241,3 +241,54 @@ def test_verify_refuses_when_a_source_has_vanished(vault):
     with pytest.raises(WorkflowError):
         verify(vault.root, "existing", "henry", TODAY)
     assert vault.snapshot() == before
+
+
+@pytest.mark.parametrize("name", ["index", "log", "INDEX", "Log"])
+def test_special_filenames_are_reserved(vault, name):
+    (vault.root / f"drafts/{name}.md").write_bytes((vault.root / "drafts/new-page.md").read_bytes())
+    before = vault.snapshot()
+    [result] = check_drafts(vault.root, [name], TODAY)
+    assert "reserved-id" in {i.code for i in result.errors}
+    with pytest.raises(WorkflowError, match="reserved-id"):
+        promote(vault.root, name, TODAY)
+    assert vault.snapshot() == before
+
+
+def test_work_checks_reject_raw_sources_before_writing(vault):
+    (vault.root / "neumann.toml").write_text('deployment = "work"\n')
+    (vault.root / "drafts/new-page.md").write_text(
+        page_text("Test", "S.", [{"id": "raw", "resource": "raw/talk.md"}], "Claim.[^raw]\n")
+    )
+    before = vault.snapshot()
+    with pytest.raises(WorkflowError, match="work-raw-copy"):
+        promote(vault.root, "new-page", TODAY)
+    assert vault.snapshot() == before
+
+
+@pytest.mark.parametrize("edit", ["claim", "revision", "tags"])
+def test_verified_page_update_rechecks_claims_and_evidence(vault, edit):
+    root = vault.root
+    promote(root, "new-page", TODAY)
+    path = verify(root, "new-page", "henry", TODAY)
+    old = loaded(path, root)
+    text = path.read_text()
+    if edit == "claim":
+        text = text.replace("Claim.", "Changed.")
+    elif edit == "revision":
+        text = text.replace("  accessed:", "  revision: v2\n  accessed:")
+    else:
+        text = text.replace("verified:", "tags: [test]\nverified:")
+    (root / "drafts/new-page.md").write_text(text)
+    promote(root, "new-page", TODAY)
+    updated = loaded(path, root)
+    assert updated.verified == old.verified
+    assert derive_trust(updated, []) == (Trust.CONFIRMED if edit == "tags" else Trust.SOURCED)
+    verify(root, "new-page", "henry", TODAY)
+    assert derive_trust(loaded(path, root), []) == Trust.CONFIRMED
+
+
+def test_promotion_discards_verification_supplied_by_a_new_draft(vault):
+    path = vault.root / "drafts/new-page.md"
+    path.write_text(path.read_text().replace("title:", "verified: [{by: 'human:test', at: 2026-12-01}]\ntitle:"))
+    page = loaded(promote(vault.root, "new-page", TODAY).path, vault.root)
+    assert not page.verified

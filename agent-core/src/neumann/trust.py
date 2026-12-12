@@ -45,6 +45,6 @@ def derive_trust(page: Page, signals: list[Signal]) -> Trust:
         return Trust.RETIRED
     if any(signal.kind in STALENESS for signal in signals):
         return Trust.STALE
-    if any(is_human(actor) for actor in page.verified):
+    if any(is_human(actor) and actor.page_revision == page.revision for actor in page.verified):
         return Trust.CONFIRMED
     return Trust.SOURCED if page.sources else Trust.UNSOURCED

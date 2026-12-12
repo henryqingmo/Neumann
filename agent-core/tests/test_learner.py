@@ -83,11 +83,11 @@ def test_a_misconception_resolves_only_after_its_probe_is_answered_correctly(vau
         resolve_misconception(vault, mid)
 
     probe = add_card(vault, "fsrs", "Which variant scores 0.3363?", "FSRS-7 recency, 100 epochs", NOW, probe_for=mid)
-    review(vault, probe, "again", NOW + timedelta(minutes=1))
+    review(vault, probe, "again", NOW + timedelta(minutes=1), response="plain")
     with pytest.raises(WorkflowError):  # last answer was wrong
         resolve_misconception(vault, mid)
 
-    review(vault, probe, "good", NOW + timedelta(minutes=20))
+    review(vault, probe, "good", NOW + timedelta(minutes=20), response="recency, 100 epochs")
     resolve_misconception(vault, mid)
     assert "status: resolved" in (vault / "learner" / "misconceptions" / f"{mid}.md").read_text()
 
@@ -96,8 +96,8 @@ def test_concept_status_comes_from_graded_reviews(vault):
     add_card(vault, "fsrs", "Q1", "A1", NOW)
     add_card(vault, "fsrs", "Q2", "A2", NOW)
     add_card(vault, "okf", "Q3", "A3", NOW)
-    review(vault, "fsrs-1", "again", NOW)
-    review(vault, "fsrs-1", "good", NOW + timedelta(minutes=10))
+    review(vault, "fsrs-1", "again", NOW, response="unsure")
+    review(vault, "fsrs-1", "good", NOW + timedelta(minutes=10), response="A1")
     add_misconception(vault, "fsrs", belief="b", evidence="e", cause="c", now=NOW)
 
     status = {s.concept: s for s in concept_status(vault, NOW + timedelta(minutes=11))}
@@ -116,5 +116,66 @@ def test_cli_due_shows_questions_but_never_answers(vault, capsys):
 
 def test_cli_review_records_a_rating(vault, capsys):
     add_card(vault, "fsrs", "Q", "A", NOW)
-    assert main(["learn", "review", "fsrs-1", "good", "--proposed", "hard", "--vault", str(vault)]) == 0
+    assert main(["learn", "review", "fsrs-1", "good", "--proposed", "hard", "--response", "A", "--vault", str(vault)]) == 0
     assert '"proposed": "hard"' in (vault / "learner" / "reviews.jsonl").read_text()
+
+
+@pytest.mark.parametrize("change", ["body", "source", "expired", "retired", "missing", "invalid", "legacy"])
+def test_quiz_rejects_obsolete_cards(vault, capsys, change):
+    card = add_card(vault, "fsrs", "Old question?", "old answer", NOW)
+    page = vault / "wiki/fsrs.md"
+    if change == "missing":
+        page.unlink()
+    elif change == "legacy":
+        path = load_card(vault, card).path
+        path.write_text("".join(s for s in path.read_text().splitlines(True) if not s.startswith("page_revision:")))
+    else:
+        page.write_text({
+            "body": PAGE.replace("A claim.", "Corrected claim."),
+            "source": PAGE.replace("https://example.com", "https://example.org"),
+            "expired": PAGE.replace("type:", "stale_after: 2026-11-30\ntype:"),
+            "retired": PAGE.replace("type:", "status: deprecated\ntype:"),
+            "invalid": PAGE.replace("[^web]", "[^unknown]"),
+        }[change])
+    assert not due_cards(vault, NOW)
+    [status] = concept_status(vault, NOW)
+    assert (status.due, status.stale, status.recall) == (0, 1, None)
+    assert main(["learn", "stale", "--vault", str(vault)]) == 0
+    assert card in capsys.readouterr().out
+    assert main(["learn", "show", card, "--vault", str(vault)]) == 1
+    assert "old answer" not in capsys.readouterr().out
+    with pytest.raises(WorkflowError, match="needs review"):
+        review(vault, card, "good", NOW, response="attempt")
+    assert not (vault / "learner/reviews.jsonl").exists()
+
+
+def test_revalidation_requires_approval_and_preserves_history(vault):
+    card = add_card(vault, "fsrs", "Question?", "answer", NOW)
+    reviewed = review(vault, card, "good", NOW, response="answer")
+    history = (vault / "learner/reviews.jsonl").read_bytes()
+    (vault / "wiki/fsrs.md").write_text(PAGE + "Extra claim.[^web]\n")
+    assert concept_status(vault, NOW)[0].recall is None
+    args = ["learn", "revalidate", card, "--vault", str(vault)]
+    assert main(args, confirm=lambda _: None) == 2
+    assert main(args, confirm=lambda _: False) == 1
+    assert load_card(vault, card).page_revision == reviewed.page_revision
+    assert main(args, confirm=lambda _: True) == 0
+    updated = load_card(vault, card)
+    assert updated.page_revision != reviewed.page_revision
+    assert updated.state.to_dict() == reviewed.state.to_dict()
+    assert (vault / "learner/reviews.jsonl").read_bytes() == history
+    assert concept_status(vault, NOW)[0].recall is not None
+
+
+def test_a_review_requires_an_answer(vault):
+    card = add_card(vault, "fsrs", "Question?", "answer", NOW)
+    for response in (None, "", "   "):
+        with pytest.raises(WorkflowError, match="response"):
+            review(vault, card, "good", NOW, response=response)
+    assert load_card(vault, card).state.last_review is None
+
+
+def test_refreshing_access_date_keeps_card_current(vault):
+    card = add_card(vault, "fsrs", "Question?", "answer", NOW)
+    (vault / "wiki/fsrs.md").write_text(PAGE.replace("    resource:", "    accessed: 2026-12-01\n    resource:"))
+    assert [c.id for c in due_cards(vault, NOW)] == [card]

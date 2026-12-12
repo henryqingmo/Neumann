@@ -14,11 +14,11 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
-from neumann.errors import GitError, WorkflowError
-from neumann.lint import freshness_issues, unresolved_link_issue
-from neumann.page import Issue, Page, load_page, read_frontmatter, write_frontmatter
-from neumann.vault import draft_files, find_page_file, load_config, page_files, review_days, slugify
-from neumann.vaultgit import commit_paths, is_repo
+from neumann.errors import WorkflowError
+from neumann.lint import freshness_issues, unresolved_link_issue, work_issues
+from neumann.page import Issue, Page, load_page, page_revision, read_frontmatter, write_frontmatter
+from neumann.vault import SPECIAL_FILES, draft_files, find_page_file, load_config, page_files, review_days, slugify
+from neumann.vaultgit import vault_change
 
 TYPE_HEADINGS = {
     "term": "Terms",
@@ -98,7 +98,11 @@ def check_drafts(root: Path, ids: list[str] | None, today: date) -> list[DraftRe
     for draft_id in sorted(ids or drafts):
         path = drafts[draft_id]
         page, issues = load_page(path, root)
+        if path.name.casefold() in SPECIAL_FILES:
+            issues.append(Issue("reserved-id", "error", draft_id, "index and log are reserved wiki files"))
         if page is not None:
+            if config.deployment == "work":
+                issues.extend(work_issues(root, [page]))
             issues += freshness_issues(page, config, today)
             if (unresolved := unresolved_link_issue(page, known)) is not None:
                 issues.append(unresolved)
@@ -131,27 +135,23 @@ def promote(root: Path, draft_id: str, today: date) -> Promotion:
         fm["stale_after"] = today + timedelta(days=days)
 
     target = find_page_file(root, draft_id) or root / "wiki" / f"{draft_id}.md"
-    write_frontmatter(target, fm, body)
-    result.path.unlink()
+    # Only the wiki owns verification history. A revision match determines applicability.
+    fm.pop("verified", None)
+    if result.kind == "update" and target.exists():
+        previous, _ = read_frontmatter(target)
+        if previous.get("verified"):
+            fm["verified"] = previous["verified"]
+    files = [target, root / "wiki/index.md", root / "wiki/log.md", result.path]
+    raw = tuple(s.path for s in page.sources if s.kind == "raw")
+    with vault_change(root, files, f"promote: {draft_id}", evidence=raw):
+        write_frontmatter(target, fm, body)
+        result.path.unlink()
 
-    _update_special(root, "index.md", "# Index", lambda t: upsert_index(t, draft_id, page.type, page.summary or ""))
-    verb = "New page" if result.kind == "new" else "Updated"
-    detail = f"{verb} [[{draft_id}]] from drafts/{draft_id}.md."
-    _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "promote", page.title or draft_id, detail))
-    raw = [s.path for s in page.sources if s.kind == "raw"]
-    paths = [str(target.relative_to(root)), "wiki/index.md", "wiki/log.md", f"drafts/{draft_id}.md", *raw]
-    _commit(root, paths, f"promote: {draft_id}")
+        _update_special(root, "index.md", "# Index", lambda t: upsert_index(t, draft_id, page.type, page.summary or ""))
+        verb = "New page" if result.kind == "new" else "Updated"
+        detail = f"{verb} [[{draft_id}]] from drafts/{draft_id}.md."
+        _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "promote", page.title or draft_id, detail))
     return Promotion(draft_id, result.kind, target)
-
-
-def _commit(root: Path, paths: list[str], message: str) -> None:
-    """Commit an approved change, so anything else uncommitted under wiki/ stands out."""
-    if not is_repo(root):
-        return
-    try:
-        commit_paths(root, paths, message)
-    except GitError as exc:
-        raise WorkflowError(f"the change was written but committing it failed: {exc}") from exc
 
 
 # --- verify --------------------------------------------------------------
@@ -188,17 +188,18 @@ def verify(root: Path, page_id: str, human: str, today: date) -> Path:
         elif source.kind == "url":
             entry["accessed"] = today
 
-    fm["verified"] = [*(fm.get("verified") or []), {"by": f"human:{human}", "at": today}]
+    verification = {"by": f"human:{human}", "at": today, "page_revision": page_revision(page_id, fm, body)}
+    fm["verified"] = [*(fm.get("verified") or []), verification]
     days = review_days(config, page.type)
     if days is not None:
         fm["stale_after"] = today + timedelta(days=days)
     elif page.stale_after is not None and page.stale_after <= today:
         del fm["stale_after"]  # no review policy for this type, so the confirmation doesn't expire
 
-    write_frontmatter(path, fm, body)
-    detail = f"human:{human} checked [[{page_id}]] against its {len(page.sources)} source(s) as they are today."
-    _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "verify", page.title or page_id, detail))
-    _commit(root, [str(path.relative_to(root)), "wiki/log.md"], f"verify: {page_id}")
+    with vault_change(root, [path, root / "wiki/log.md"], f"verify: {page_id}"):
+        write_frontmatter(path, fm, body)
+        detail = f"human:{human} checked [[{page_id}]] against its {len(page.sources)} source(s) as they are today."
+        _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "verify", page.title or page_id, detail))
     return path
 
 
@@ -235,7 +236,7 @@ def cite(root: Path, resource: str, source_id: str | None, today: date) -> dict:
         sid = source_id or slugify(Path(path).stem)
         commit = _head_commit(load_config(root).repos.get(repo), sid, repo, path)
         return {"id": sid, "resource": resource, "commit": commit}
-    if local.startswith("raw/"):
+    if local.startswith("raw/") and ".." not in Path(local).parts:
         file = root / local
         if not file.is_file():
             raise WorkflowError(f"{local} does not exist; save the source there first")

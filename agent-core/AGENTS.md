@@ -9,6 +9,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - **After pulling a change that adds a dependency, reinstall:** `uv tool install --editable . --force`. Until then the global `neumann`, and with it every vault's pre-commit hook, fails to import.
 - Learner model (any agent, for the user's own answers):
   - `neumann learn due`, `show <card>`, `add --concept … --question … --answer … [--probe-for <misconception>]`;
+  - `stale` lists held cards. Only the user runs `neumann learn revalidate <card>` after checking the answer against the current page.
   - `review <card> <rating> --proposed … --response …`;
   - `misconception <concept> --belief … --evidence …`, `resolve <id>`, `suspend <card>`, `status`.
 - Global instructions: `neumann instructions install` adds a three-line block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and the other tools' files. It is what makes a plain "fix this" reach the dial and task skills.

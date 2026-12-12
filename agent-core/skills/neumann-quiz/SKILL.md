@@ -11,7 +11,7 @@ The learner model measures what the user actually remembers, from graded answers
 
 ## A session
 
-1. `neumann learn due` lists due cards (questions only).
+1. `neumann learn due` lists current due cards (questions only). If cards need a knowledge check, use `neumann learn stale` to list them. Ask the user to check the current source and run `neumann learn revalidate <card>` themselves only if the answer still holds. Otherwise suspend and replace the card. Never grade a held card.
 2. Ask **one** question at a time, and only the question. Then stop and wait: an answer seen alongside other questions isn't recall.
 3. When the user answers, run `neumann learn show <card>` for the expected answer. Propose a rating with a one-line reason: `again`, `hard`, `good` or `easy`. If the answer is borderline, ask the user to rate it themselves.
 4. Once they accept or override the rating, record it with `neumann learn review <card> <rating> --proposed <yours> --response "<their answer>"`. Then ask the next question.

@@ -6,9 +6,12 @@ clean. Anything uncommitted under wiki/ was written by something other than them
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from neumann.errors import GitError, WorkflowError
 
@@ -55,14 +58,62 @@ def run_git(root: Path, *args: str) -> str:
 
 def _tracked(root: Path, path: str) -> bool:
     return subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", path], capture_output=True
+        ["git", "-C", str(root), "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path], capture_output=True
     ).returncode == 0
 
 
 def commit_paths(root: Path, paths: list[str], message: str) -> None:
     present = [p for p in dict.fromkeys(paths) if (root / p).exists() or _tracked(root, p)]
-    run_git(root, "add", "-A", "--", *present)
-    run_git(root, "commit", "-q", "-m", message)
+    if not present:
+        raise GitError("no paths to commit")
+    # A path-limited commit leaves other staged hunks alone. Avoid overwriting
+    # an existing partial stage of a file this operation itself needs to stage.
+    literal = "--literal-pathspecs"
+    if run_git(root, literal, "diff", "--cached", "--name-only", "--", *present):
+        raise GitError("an affected path already has staged changes; commit or unstage it first")
+    try:
+        run_git(root, literal, "add", "-A", "--", *present)
+        run_git(root, literal, "commit", "--only", "-q", "-m", message, "--", *present)
+    except GitError:
+        run_git(root, literal, "reset", "-q", "--", *present)
+        raise
+
+
+@contextmanager
+def vault_change(root: Path, files: list[Path], message: str, *, evidence: tuple[str, ...] = ()):
+    """Restore just the affected files on a failed write or commit. Evidence is read-only."""
+    try:
+        if is_repo(root) and uncommitted_wiki(root):
+            raise WorkflowError("uncommitted wiki edits; review them before promoting or verifying")
+        for path in files:
+            if path.is_symlink() or path.resolve() != root.resolve() / path.relative_to(root):
+                raise WorkflowError(f"expected an ordinary vault path: {path}")
+        with TemporaryDirectory(dir=root, prefix=".neumann-") as folder:
+            backups = {}
+            for i, path in enumerate(files):
+                if path.exists():
+                    backup = Path(folder) / str(i)
+                    if path.is_dir():
+                        shutil.copytree(path, backup, symlinks=True)
+                    else:
+                        shutil.copy2(path, backup)
+                    backups[path] = backup
+            try:
+                yield
+                if is_repo(root):
+                    paths = [str(p.relative_to(root)) for p in files]
+                    commit_paths(root, [*paths, *evidence], message)
+            except BaseException:
+                for path in files:
+                    if path.is_dir():
+                        shutil.rmtree(path)
+                    if path in backups:
+                        backups[path].replace(path)
+                    else:
+                        path.unlink(missing_ok=True)
+                raise
+    except (GitError, OSError) as exc:
+        raise WorkflowError(f"could not complete {message}: {exc}") from exc
 
 
 def uncommitted_wiki(root: Path) -> list[str]:
@@ -105,5 +156,6 @@ def init_vault(path: Path, deployment: str, today: date) -> Path:
 
     run_git(path, "init", "-q")
     install_hook(path)
-    commit_paths(path, ["."], f"Create {deployment} vault ({today.isoformat()})")
+    run_git(path, "add", "-A", "--", ".")
+    run_git(path, "commit", "-q", "-m", f"Create {deployment} vault ({today.isoformat()})")
     return path
