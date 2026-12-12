@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ class VaultConfig:
     deployment: str | None = None
     repos: dict[str, Path] = field(default_factory=dict)
     review_days: dict[str, int] = field(default_factory=dict)
+    inbox_max: int | None = None
 
 
 def load_config(root: Path) -> VaultConfig:
@@ -33,6 +35,7 @@ def load_config(root: Path) -> VaultConfig:
         deployment=data.get("deployment"),
         repos=repos,
         review_days={k: int(v) for k, v in data.get("review_days", {}).items()},
+        inbox_max=data.get("inbox", {}).get("max_drafts"),
     )
 
 
@@ -84,3 +87,7 @@ def draft_files(root: Path) -> list[Path]:
 def find_page_file(root: Path, page_id: str) -> Path | None:
     matches = [p for p in page_files(root) if p.stem == page_id]
     return matches[0] if len(matches) == 1 else None
+
+
+def slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "untitled"

@@ -22,7 +22,19 @@ from neumann.lint import lint_vault
 from neumann.page import load_page
 from neumann.skills import default_skill_dirs, link_skills, skills_source
 from neumann.trust import derive_trust
-from neumann.vault import VaultNotFound, find_page_file, load_config, page_files, resolve_vault, user_config
+from neumann.vault import (
+    VaultNotFound,
+    draft_files,
+    find_page_file,
+    load_config,
+    page_files,
+    resolve_vault,
+    user_config,
+)
+from neumann.evals import grade, load_questions, record, render_prompt
+from neumann.hooks import install_hook, pre_commit_problems
+from neumann.tasks import list_tasks, start_task
+from neumann.vaultgit import init_vault
 from neumann.workflow import WorkflowError, check_drafts, cite, promote, verify
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schema" / "page-schema.md"
@@ -55,6 +67,21 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("skills", help="install agent-core skills into agent tools")
     p.add_argument("action", choices=["link"])
     p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: those that exist)")
+    p = sub.add_parser("init", help="create a vault: stores, settings, agent instructions, git and its hook")
+    p.add_argument("path", type=Path)
+    p.add_argument("--deployment", choices=["personal", "work"], default="personal")
+    p = sub.add_parser("hooks", parents=[vault], help="install the vault's git pre-commit hook")
+    p.add_argument("action", choices=["install"])
+    p = sub.add_parser("hook", parents=[vault], help="run a vault hook (git calls this)")
+    p.add_argument("name", choices=["pre-commit"])
+    p = sub.add_parser("task", parents=[vault], help="task notes: the Engineer's working memory")
+    p.add_argument("action", choices=["start", "list"])
+    p.add_argument("title", nargs="?", help="task title (for start)")
+    p = sub.add_parser("eval", parents=[vault], help="known-answer questions about the vault")
+    p.add_argument("action", choices=["questions", "grade"])
+    p.add_argument("answers", type=Path, help="the answers YAML file an agent writes")
+    p.add_argument("--label", help="run name in evals/results.md, e.g. codex or claude")
+    p.add_argument("--record", action="store_true", help="append the score to evals/results.md")
 
     args = parser.parse_args(argv)
     if args.command == "schema":
@@ -62,6 +89,8 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         return 0
     if args.command == "skills":
         return _skills(args)
+    if args.command == "init":
+        return _init(args)
 
     try:
         root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home()).resolve()
@@ -76,6 +105,10 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "promote": _promote,
         "verify": _verify,
         "cite": _cite,
+        "hooks": _hooks,
+        "hook": _hook,
+        "task": _task,
+        "eval": _eval,
     }[args.command]
     try:
         return handler(args, root, date.today(), confirm or _ask_human)
@@ -150,6 +183,11 @@ def _status(args, root: Path, today: date, confirm) -> int:
 
 
 def _check(args, root: Path, today: date, confirm) -> int:
+    count, limit = len(draft_files(root)), load_config(root).inbox_max
+    print(f"inbox: {count} drafts" + (f" (limit {limit})" if limit is not None else ""))
+    over = limit is not None and count > limit
+    if over:
+        print("neumann: the inbox is over its limit. Review drafts before adding more.", file=sys.stderr)
     results = check_drafts(root, args.drafts or None, today)
     if not results:
         print("no drafts")
@@ -158,7 +196,7 @@ def _check(args, root: Path, today: date, confirm) -> int:
         print(f"{r.id}  [{r.kind}]  {title}  {'OK' if not r.errors else f'{len(r.errors)} error(s)'}")
         for i in r.issues:
             print(f"  {i.severity:7}  {i.code:19}  {i.message}")
-    return 1 if any(r.errors for r in results) else 0
+    return 1 if over or any(r.errors for r in results) else 0
 
 
 def _promote(args, root: Path, today: date, confirm) -> int:
@@ -225,6 +263,56 @@ def _skills(args) -> int:
         return 2
     for name, target, status in link_skills(skills_source(), targets):
         print(f"{name:20} {target}  {status}")
+    return 0
+
+
+def _init(args) -> int:
+    try:
+        root = init_vault(args.path.resolve(), args.deployment, date.today())
+    except WorkflowError as exc:
+        print(f"neumann: {exc}", file=sys.stderr)
+        return 1
+    print(f"Created a {args.deployment} vault at {root}, committed, with its pre-commit hook.")
+    print('Next: set `vault = "..."` in ~/.config/neumann/config.toml (or $NEUMANN_VAULT), then `neumann skills link`.')
+    return 0
+
+
+def _hooks(args, root: Path, today: date, confirm) -> int:
+    print(f"Installed {install_hook(root)}")
+    return 0
+
+
+def _hook(args, root: Path, today: date, confirm) -> int:
+    problems = pre_commit_problems(root, today)
+    for problem in problems:
+        print(f"neumann pre-commit: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+def _task(args, root: Path, today: date, confirm) -> int:
+    if args.action == "start":
+        if not args.title:
+            print("neumann: `task start` needs a title", file=sys.stderr)
+            return 2
+        print(start_task(root, args.title, today))
+        return 0
+    for t in list_tasks(root):
+        print(f"{t.status:6} {t.id}  {t.title}")
+    return 0
+
+
+def _eval(args, root: Path, today: date, confirm) -> int:
+    questions = load_questions(root)
+    if args.action == "questions":
+        print(render_prompt(questions, args.answers.resolve()), end="")
+        return 0
+    answers = yaml.safe_load(args.answers.read_text(encoding="utf-8")) or {}
+    results = grade(questions, answers)
+    for r in results:
+        print(f"{'PASS' if r.passed else 'FAIL'}  {r.id}" + ("" if r.passed else f"   missing: {', '.join(r.missing)}"))
+    print(f"{sum(r.passed for r in results)}/{len(results)} passed")
+    if args.record:
+        print(f"Recorded in {record(root, args.label or args.answers.stem, results, today).relative_to(root)}")
     return 0
 
 
