@@ -5,18 +5,34 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 ## Commands
 
 - Tests: `uv run pytest -q`
-- Lint a vault: `uv run neumann lint <vault>` (exit 1 on errors; `--json` for tools)
-- Read a page with trust and freshness: `uv run neumann read <vault> <page-id>`
-- Trust of every page: `uv run neumann status <vault>`
+- Install for every agent tool: `uv tool install --editable .`, then `neumann skills link` (symlinks `skills/` into `~/.agents/skills` and `~/.claude/skills`).
+- Any agent may run: `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`.
+- Only the user runs `neumann promote <draft>` and `neumann verify <page>`. They ask for confirmation at a terminal and refuse otherwise.
+- Which vault: `--vault`, else `$NEUMANN_VAULT`, else the vault you're inside, else `vault` in `~/.config/neumann/config.toml`.
 
 ## Layout
 
 - `schema/page-schema.md`: the page contract. Change the schema there first, then the code.
-- `src/neumann/`: `page.py` (per-page rules), `lint.py` (vault-wide rules), `freshness.py` (git and hash checks), `trust.py` (derived trust), `cli.py`.
+- `src/neumann/`:
+  - `page.py`: per-page rules.
+  - `lint.py`: vault-wide rules.
+  - `freshness.py`: git and hash checks.
+  - `trust.py`: derived trust.
+  - `workflow.py`: check, promote, verify, cite.
+  - `vault.py`: layout, settings, finding the vault.
+  - `skills.py`: linking skills into agent tools.
+  - `cli.py`.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: portable Agent Skills (`name`, `description`, markdown body, optional `scripts/`, `references/`, `assets/`). No vendor-only fields.
+- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`). They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 
-- Lint, freshness and trust make no network or model calls. They must run on work data.
+- **Any model, any harness.** Neumann must run under any open-source agent tool (OpenCode, Codex CLI, Hermes, Gemini CLI) as well as Claude Code, on whatever model that tool is pointed at. It may rely only on what all of them share:
+  - `AGENTS.md` for instructions (`CLAUDE.md` just imports it);
+  - Agent Skills in the portable subset (`name`, `description`, markdown body, `scripts/`, `references/`, `assets/`);
+  - MCP servers;
+  - the `neumann` CLI and plain files.
+  No harness-specific hooks, output styles, subagent types or memory features. Rules are enforced by the CLI and by git hooks in each vault.
+- agent-core makes no model calls itself. Anything that needs a model is a skill, run by whatever model the harness uses.
+- Lint, freshness and trust make no network calls. They must run on work data.
 - Nothing here may contain company code, docs or data.

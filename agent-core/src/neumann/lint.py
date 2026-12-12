@@ -13,7 +13,7 @@ from pathlib import Path
 
 from neumann.freshness import check_freshness
 from neumann.page import Issue, Page, extract_links, load_page
-from neumann.vault import load_config, page_files
+from neumann.vault import VaultConfig, load_config, page_files
 
 SEVERITY = {
     "id-duplicate": "error",
@@ -32,6 +32,22 @@ _SIGNAL_CODES = {"expired": "stale-expired"}  # other signal kinds keep their na
 
 LOG_OPERATIONS = ("ingest", "query", "promote", "verify", "supersede", "lint")
 _LOG_HEADING = re.compile(rf"^## \[\d{{4}}-\d{{2}}-\d{{2}}\] ({'|'.join(LOG_OPERATIONS)}) \| \S.*$")
+
+
+def freshness_issues(page: Page, config: VaultConfig, today: date) -> list[Issue]:
+    return [
+        Issue(code, SEVERITY[code], page.id, signal.message)
+        for signal in check_freshness(page, config, today)
+        for code in [_SIGNAL_CODES.get(signal.kind, signal.kind)]
+    ]
+
+
+def unresolved_link_issue(page: Page, known: set[str]) -> Issue | None:
+    unresolved = sorted(page.links - known)
+    if not unresolved:
+        return None
+    targets = ", ".join(f"[[{t}]]" for t in unresolved)
+    return Issue("link-unresolved", SEVERITY["link-unresolved"], page.id, f"links to pages not written yet: {targets}")
 
 
 def lint_vault(root: Path, today: date) -> list[Issue]:
@@ -60,14 +76,11 @@ def lint_vault(root: Path, today: date) -> list[Issue]:
     for page in pages.values():
         for target in page.links - {page.id}:
             inbound[target].add(page.id)
-        unresolved = sorted(page.links - known)
-        if unresolved:
-            targets = ", ".join(f"[[{t}]]" for t in unresolved)
-            issue("link-unresolved", page.id, f"links to pages not written yet: {targets}")
+        if (unresolved := unresolved_link_issue(page, known)) is not None:
+            issues.append(unresolved)
         if page.superseded_by and page.superseded_by not in files_by_id:
             issue("superseded-missing", page.id, f"superseded_by `{page.superseded_by}` is not a page")
-        for signal in check_freshness(page, config, today):
-            issue(_SIGNAL_CODES.get(signal.kind, signal.kind), page.id, signal.message)
+        issues.extend(freshness_issues(page, config, today))
 
     index = root / "wiki" / "index.md"
     indexed = extract_links(index.read_text(encoding="utf-8")) if index.exists() else set()

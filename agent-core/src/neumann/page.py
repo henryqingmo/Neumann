@@ -186,6 +186,21 @@ def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
     return page, issues
 
 
+def read_frontmatter(path: Path) -> tuple[dict, str]:
+    """Raw frontmatter mapping and the untouched body, for commands that rewrite a page."""
+    text = path.read_text(encoding="utf-8")
+    match = _FRONTMATTER.match(text)
+    if not match:
+        raise ValueError(f"{path} has no frontmatter")
+    return yaml.safe_load(match.group(1)) or {}, text[match.end():]
+
+
+def write_frontmatter(path: Path, fm: dict, body: str) -> None:
+    """Rewrite only the frontmatter; the body is written back byte for byte."""
+    dumped = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True, width=10_000)
+    path.write_text(f"---\n{dumped}---\n{body}", encoding="utf-8")
+
+
 def _parse_sources(raw_sources: list, issue) -> list[Source]:
     sources: list[Source] = []
     seen: set[str] = set()
