@@ -1,0 +1,12 @@
+.DS_Store
+
+# Vaults are data, not code. Each one is its own git repo and never goes in this
+# public repo: vault-personal may get a private remote, a work vault stays on
+# company storage.
+vault-personal/
+vault-work*/
+
+# Research behind the design. Kept local because it discusses the TikTok
+# internship and employer policy; this repo is public.
+reports/
+research_notes/

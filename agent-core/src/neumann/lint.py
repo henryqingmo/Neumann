@@ -1,0 +1,90 @@
+"""Deterministic vault lint: no model calls, so it can run anywhere, including on work data.
+
+Per-page rules come from page.load_page. This module adds the rules that need the
+whole vault: duplicate ids, links, the index, the log and supersession.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from datetime import date
+from pathlib import Path
+
+from neumann.freshness import check_freshness
+from neumann.page import Issue, Page, extract_links, load_page
+from neumann.vault import load_config, page_files
+
+SEVERITY = {
+    "id-duplicate": "error",
+    "superseded-missing": "error",
+    "link-unresolved": "warning",
+    "orphan": "warning",
+    "not-in-index": "warning",
+    "log-format": "warning",
+    # Freshness signals, see freshness.py
+    "stale-expired": "warning",
+    "source-changed": "warning",
+    "source-missing": "error",
+    "repo-unknown": "warning",
+}
+_SIGNAL_CODES = {"expired": "stale-expired"}  # other signal kinds keep their name
+
+LOG_OPERATIONS = ("ingest", "query", "promote", "verify", "supersede", "lint")
+_LOG_HEADING = re.compile(rf"^## \[\d{{4}}-\d{{2}}-\d{{2}}\] ({'|'.join(LOG_OPERATIONS)}) \| \S.*$")
+
+
+def lint_vault(root: Path, today: date) -> list[Issue]:
+    config = load_config(root)
+    issues: list[Issue] = []
+
+    def issue(code: str, page: str, message: str) -> None:
+        issues.append(Issue(code, SEVERITY[code], page, message))
+
+    files_by_id: dict[str, list[Path]] = defaultdict(list)
+    pages: dict[str, Page] = {}
+    for path in page_files(root):
+        files_by_id[path.stem].append(path)
+        page, page_issues = load_page(path, root)
+        issues.extend(page_issues)
+        if page is not None:
+            pages.setdefault(page.id, page)
+
+    for page_id, paths in files_by_id.items():
+        if len(paths) > 1:
+            where = ", ".join(str(p.relative_to(root)) for p in paths)
+            issue("id-duplicate", page_id, f"{len(paths)} pages share this filename ({where}); links are ambiguous")
+
+    known = set(files_by_id) | {name.removesuffix(".md") for name in ("index.md", "log.md")}
+    inbound: dict[str, set[str]] = defaultdict(set)
+    for page in pages.values():
+        for target in page.links - {page.id}:
+            inbound[target].add(page.id)
+        unresolved = sorted(page.links - known)
+        if unresolved:
+            targets = ", ".join(f"[[{t}]]" for t in unresolved)
+            issue("link-unresolved", page.id, f"links to pages not written yet: {targets}")
+        if page.superseded_by and page.superseded_by not in files_by_id:
+            issue("superseded-missing", page.id, f"superseded_by `{page.superseded_by}` is not a page")
+        for signal in check_freshness(page, config, today):
+            issue(_SIGNAL_CODES.get(signal.kind, signal.kind), page.id, signal.message)
+
+    index = root / "wiki" / "index.md"
+    indexed = extract_links(index.read_text(encoding="utf-8")) if index.exists() else set()
+    for page_id in sorted(pages):
+        if not inbound[page_id]:
+            issue("orphan", page_id, "no other page links here")
+        if page_id not in indexed:
+            issue("not-in-index", page_id, "missing from wiki/index.md")
+
+    log = root / "wiki" / "log.md"
+    if log.exists():
+        bad = [
+            line
+            for line in log.read_text(encoding="utf-8").splitlines()
+            if line.startswith("## ") and not _LOG_HEADING.match(line)
+        ]
+        if bad:
+            issue("log-format", "log", f"headings must be `## [YYYY-MM-DD] op | title`; bad: {bad}")
+
+    return sorted(issues, key=lambda i: (i.page, i.code))
