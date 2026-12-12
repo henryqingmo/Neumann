@@ -16,7 +16,8 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - The dial: `neumann dial [topic] [do|explain|guide]`. Seeds come from `neumann.toml [dial]`; the user's own choices go in `learner/dial.toml`.
 - Any agent may run:
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
-  - `task start "<title>"` and `task list`;
+  - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
+  - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;
   - `eval questions <answers.yaml>` and `eval grade <answers.yaml> --label <run> --record`.
 - Check a machine's setup: `neumann doctor` (vault, git, hook, lint, skills linked, global block). Work laptop setup: `docs/work-setup.md`. Hermes trial plan: `docs/hermes-trial.md`.
 - New vault: `neumann init <path> --deployment personal|work`. It creates the stores, settings, `AGENTS.md`, git and the pre-commit hook. `neumann hooks install` adds the hook to an existing vault.
@@ -30,7 +31,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - `src/neumann/`:
   - `page.py`: per-page rules.
   - `lint.py`: vault-wide rules.
-  - `freshness.py`: git and hash checks.
+  - `freshness.py`: git, hash and transitive dependency checks. Only `depends_on` declares prerequisites.
   - `trust.py`: derived trust.
   - `workflow.py`: check, promote, verify, cite.
   - `vault.py`: layout, settings, finding the vault.
@@ -38,6 +39,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `vaultgit.py`: `neumann init`, commits for promote and verify, and the uncommitted-wiki check.
   - `hooks.py`: the vault pre-commit hook.
   - `tasks.py`: task notes.
+  - `gaps.py`: read-only study suggestions from task references, prerequisites and learner evidence.
   - `evals.py`: known-answer evals.
   - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.
   - `dial.py`: the per-topic do / explain / guide setting.

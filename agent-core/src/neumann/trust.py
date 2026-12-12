@@ -24,7 +24,7 @@ class Trust(StrEnum):
 
 # Signals that make a page stale. "repo-unknown" is a check that failed, so it counts too.
 # URL sources produce no signal at all: they are unchecked by design and rely on stale_after.
-STALENESS = {"expired", "source-changed", "source-missing", "repo-unknown"}
+STALENESS = {"expired", "source-changed", "source-missing", "repo-unknown", "dependency-stale"}
 
 
 def is_human(actor: Actor) -> bool:

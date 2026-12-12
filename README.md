@@ -8,6 +8,31 @@ A personal engineering agent: one partner with three modes over four memory stor
 
 Agents can write drafts, task notes and review records. Review promotions and verifications yourself. These CLI actions require interactive confirmation. The vault hook checks lint and matching log entries. These guardrails catch mistakes, but a terminal does not authenticate the operator. Use separate permissions for untrusted tools.
 
+## From engineering tasks to study suggestions
+
+Link relevant topics in task notes with `[[checkout]]`. Under **Open questions** or **Learning gaps**, use one bullet per question and mark resolved items with `- [x]`. For example, a task investigating duplicate orders might ask when `[[retry-policy]]` permits another attempt.
+
+```bash
+neumann task list
+neumann task finish <task-id>          # or add --blocked
+neumann learn gaps                     # across tasks, including existing notes
+neumann learn gaps --task <task-id> --json
+```
+
+Finishing a task sets its status and shows study suggestions. The read-only report links to the task lines and learner records behind each suggestion. It uses unresolved questions, open misconceptions and each current card's latest `again` or `hard` rating. Reports also flag direct topics from two or more tasks without current graded practice. That means practice coverage is unknown. Only a real graded answer changes recall.
+
+## Wiki dependencies
+
+If checkout behaviour depends on retry limits, put `depends_on: [retry-policy]` in the checkout draft's YAML. Keep citing primary evidence. Use ordinary `[[links]]` for other related topics. Promote prerequisites first. Existing links keep their original meaning.
+
+```bash
+neumann deps retry-policy       # direct prerequisites and downstream impact
+neumann read checkout           # see why the page needs review
+neumann learn stale             # check cards held out of practice
+```
+
+A changed policy puts checkout and its downstream dependents on hold. Recheck the upstream evidence first, then verify or correct each affected page in order. The CLI records prerequisite revisions on approval. The Mentor can also use the dependency chain to identify which prerequisite to revisit after a task. See the [page schema](agent-core/schema/page-schema.md) for details.
+
 ## Upgrading existing vaults
 
 - Existing records stay on disk. Page verification now covers a specific revision of the claims and evidence. Use `neumann verify <page>` after checking a legacy or changed page.

@@ -15,9 +15,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from neumann.errors import WorkflowError
+from neumann.freshness import DependencyGraph
 from neumann.lint import freshness_issues, unresolved_link_issue, work_issues
 from neumann.page import Issue, Page, load_page, page_revision, read_frontmatter, write_frontmatter
-from neumann.vault import SPECIAL_FILES, draft_files, find_page_file, load_config, page_files, review_days, slugify
+from neumann.vault import SPECIAL_FILES, draft_files, find_page_file, load_config, review_days, slugify
 from neumann.vaultgit import vault_change
 
 TYPE_HEADINGS = {
@@ -91,7 +92,8 @@ def check_drafts(root: Path, ids: list[str] | None, today: date) -> list[DraftRe
     missing = [i for i in ids or [] if i not in drafts]
     if missing:
         raise WorkflowError(f"no draft named {', '.join(missing)} in {root / 'drafts'}")
-    wiki_ids = {p.stem for p in page_files(root)}
+    graph = DependencyGraph(config, today)
+    wiki_ids = set(graph.paths)
     known = wiki_ids | set(drafts) | {"index", "log"}
 
     results = []
@@ -103,7 +105,7 @@ def check_drafts(root: Path, ids: list[str] | None, today: date) -> list[DraftRe
         if page is not None:
             if config.deployment == "work":
                 issues.extend(work_issues(root, [page]))
-            issues += freshness_issues(page, config, today)
+            issues += freshness_issues(page, config, today, graph=graph, draft=True)
             if (unresolved := unresolved_link_issue(page, known)) is not None:
                 issues.append(unresolved)
         kind = "update" if draft_id in wiki_ids else "new"
@@ -121,7 +123,22 @@ class Promotion:
     path: Path
 
 
-def promote(root: Path, draft_id: str, today: date) -> Promotion:
+def dependency_pins(root: Path, page: Page, today: date) -> dict[str, str]:
+    if not page.depends_on:
+        return {}
+    return DependencyGraph(load_config(root), today).pins(page, refresh=True)
+
+
+def _pin_dependencies(root: Path, page: Page, today: date, fm: dict, expected: dict | None) -> None:
+    pins = dependency_pins(root, page, today)
+    if expected is not None and pins != expected:
+        raise WorkflowError("dependencies changed during confirmation; review again")
+    fm.pop("dependency_revisions", None)
+    if pins:
+        fm["dependency_revisions"] = pins
+
+
+def promote(root: Path, draft_id: str, today: date, *, expected_pins: dict | None = None) -> Promotion:
     """Move an approved draft into wiki/, start its review clock, and record it in index and log."""
     [result] = check_drafts(root, [draft_id], today)
     if result.page is None or result.errors:
@@ -130,6 +147,7 @@ def promote(root: Path, draft_id: str, today: date) -> Promotion:
 
     page = result.page
     fm, body = read_frontmatter(result.path)
+    _pin_dependencies(root, page, today, fm, expected_pins)
     days = review_days(load_config(root), page.type)
     if "stale_after" not in fm and days is not None:
         fm["stale_after"] = today + timedelta(days=days)
@@ -157,7 +175,7 @@ def promote(root: Path, draft_id: str, today: date) -> Promotion:
 # --- verify --------------------------------------------------------------
 
 
-def verify(root: Path, page_id: str, human: str, today: date) -> Path:
+def verify(root: Path, page_id: str, human: str, today: date, *, expected_pins: dict | None = None) -> Path:
     """Record that `human` checked the page against its sources as they are today.
 
     Re-anchors every source to its current state (hash, commit, access date) so the
@@ -175,6 +193,7 @@ def verify(root: Path, page_id: str, human: str, today: date) -> Path:
 
     config = load_config(root)
     fm, body = read_frontmatter(path)
+    _pin_dependencies(root, page, today, fm, expected_pins)
     entries = {str(e["id"]): e for e in fm.get("sources", [])}
     for source in page.sources:
         entry = entries[source.id]

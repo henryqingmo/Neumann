@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from neumann.freshness import check_freshness
+from neumann.freshness import DependencyGraph, check_freshness
 from neumann.page import Issue, Page, extract_links, load_page
 from neumann.vault import VaultConfig, load_config, page_files
 from neumann.vaultgit import is_repo, uncommitted_wiki
@@ -31,6 +31,7 @@ SEVERITY = {
     "source-changed": "warning",
     "source-missing": "error",
     "repo-unknown": "warning",
+    "dependency-stale": "warning",
 }
 _SIGNAL_CODES = {"expired": "stale-expired"}  # other signal kinds keep their name
 
@@ -38,10 +39,11 @@ LOG_OPERATIONS = ("ingest", "query", "promote", "verify", "supersede", "lint")
 _LOG_HEADING = re.compile(rf"^## \[\d{{4}}-\d{{2}}-\d{{2}}\] ({'|'.join(LOG_OPERATIONS)}) \| \S.*$")
 
 
-def freshness_issues(page: Page, config: VaultConfig, today: date) -> list[Issue]:
+def freshness_issues(page: Page, config: VaultConfig, today: date, *,
+                     graph: DependencyGraph | None = None, draft: bool = False) -> list[Issue]:
     return [
-        Issue(code, SEVERITY[code], page.id, signal.message)
-        for signal in check_freshness(page, config, today)
+        Issue(code, "error" if draft and code == "dependency-stale" else SEVERITY[code], page.id, signal.message)
+        for signal in check_freshness(page, config, today, graph=graph, refresh=draft)
         for code in [_SIGNAL_CODES.get(signal.kind, signal.kind)]
     ]
 
@@ -56,6 +58,7 @@ def unresolved_link_issue(page: Page, known: set[str]) -> Issue | None:
 
 def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
     config = load_config(root)
+    graph = DependencyGraph(config, today)
     issues: list[Issue] = []
 
     def issue(code: str, page: str, message: str) -> None:
@@ -78,13 +81,13 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
     known = set(files_by_id) | {name.removesuffix(".md") for name in ("index.md", "log.md")}
     inbound: dict[str, set[str]] = defaultdict(set)
     for page in pages.values():
-        for target in page.links - {page.id}:
+        for target in (page.links | set(page.depends_on)) - {page.id}:
             inbound[target].add(page.id)
         if (unresolved := unresolved_link_issue(page, known)) is not None:
             issues.append(unresolved)
         if page.superseded_by and page.superseded_by not in files_by_id:
             issue("superseded-missing", page.id, f"superseded_by `{page.superseded_by}` is not a page")
-        issues.extend(freshness_issues(page, config, today))
+        issues.extend(freshness_issues(page, config, today, graph=graph))
 
     index = root / "wiki" / "index.md"
     indexed = extract_links(index.read_text(encoding="utf-8")) if index.exists() else set()

@@ -86,6 +86,8 @@ class Page:
     valid_from: date | None = None
     superseded_by: str | None = None
     tags: list[str] = field(default_factory=list)
+    depends_on: list[str] = field(default_factory=list)
+    dependency_revisions: dict[str, str] = field(default_factory=dict)
     revision: str = ""
     body: str = ""
     citations: set[str] = field(default_factory=set)
@@ -176,6 +178,24 @@ def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
             issue("field-invalid", "`superseded_by` must be a bare page id, not a link or path")
         else:
             page.superseded_by = target
+
+    dependencies = fm.get("depends_on", [])
+    if not isinstance(dependencies, list) or any(
+        not isinstance(d, str) or not d.strip() or d != d.strip() or d.endswith(".md")
+        or any(ch in d for ch in "[]|#/\\") or d.casefold() in ("index", "log")
+        for d in dependencies
+    ):
+        issue("field-invalid", "`depends_on` must be a list of bare wiki page IDs")
+    elif len(set(dependencies)) != len(dependencies) or page_id in dependencies:
+        issue("field-invalid", "duplicate or self dependency in `depends_on`")
+    else:
+        page.depends_on = dependencies
+
+    pins = fm.get("dependency_revisions", {})
+    if isinstance(pins, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in pins.items()):
+        page.dependency_revisions = pins
+    else:
+        issue("field-invalid", "`dependency_revisions` must map page IDs to revisions")
 
     tags = fm.get("tags", [])
     if not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):

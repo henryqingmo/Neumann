@@ -19,8 +19,8 @@ from pathlib import Path
 import fsrs
 
 from neumann.errors import WorkflowError
-from neumann.freshness import check_freshness
-from neumann.page import load_page, read_frontmatter, write_frontmatter
+from neumann.freshness import DependencyGraph, check_freshness
+from neumann.page import read_frontmatter, write_frontmatter
 from neumann.trust import Trust, derive_trust
 from neumann.vault import find_page_file, load_config
 
@@ -73,40 +73,41 @@ def _require_concept(root: Path, concept: str) -> None:
         raise WorkflowError(f"`{concept}` is not a wiki page; cards and misconceptions belong to a wiki concept")
 
 
-def _revision(root: Path, concept: str, now: datetime) -> str | None:
-    path = find_page_file(root, concept)
-    if path is None:
+def current_revision(root: Path, concept: str, now: datetime, graph: DependencyGraph | None = None) -> str | None:
+    graph = graph or DependencyGraph(load_config(root), now.date())
+    try:
+        page = graph.page(concept)
+    except WorkflowError:
         return None
-    page, issues = load_page(path, root)
-    if page is None or any(i.severity == "error" for i in issues):
-        return None
-    signals = check_freshness(page, load_config(root), now.date())
+    signals = check_freshness(page, graph.config, now.date(), graph=graph)
     if derive_trust(page, signals) not in (Trust.CONFIRMED, Trust.SOURCED):
         return None
     return page.revision
 
 
 def require_revision(root: Path, concept: str, now: datetime) -> str:
-    revision = _revision(root, concept, now)
+    revision = current_revision(root, concept, now)
     if not revision:
         raise WorkflowError(f"check wiki page `{concept}` first; cards need current, sourced knowledge")
     return revision
 
 
 def require_current(root: Path, card: LearnerCard, now: datetime) -> None:
-    if not card.page_revision or card.page_revision != _revision(root, card.concept, now):
+    if not card.page_revision or card.page_revision != current_revision(root, card.concept, now):
         raise WorkflowError(f"card `{card.id}` needs review; see `neumann learn stale`")
 
 
-def _stale_ids(root: Path, cards: list[LearnerCard], now: datetime) -> set[str]:
+def stale_ids(root: Path, cards: list[LearnerCard], now: datetime, *,
+              graph: DependencyGraph | None = None) -> set[str]:
     # Check the evidence once per concept even if a page has many cards.
-    revisions = {name: _revision(root, name, now) for name in {c.concept for c in cards}}
+    graph = graph or DependencyGraph(load_config(root), now.date())
+    revisions = {name: current_revision(root, name, now, graph) for name in {c.concept for c in cards}}
     return {c.id for c in cards if not c.page_revision or c.page_revision != revisions[c.concept]}
 
 
 def stale_cards(root: Path, now: datetime) -> list[LearnerCard]:
     cards = [c for c in all_cards(root) if not c.suspended]
-    stale = _stale_ids(root, cards, now)
+    stale = stale_ids(root, cards, now)
     return [c for c in cards if c.id in stale]
 
 
@@ -150,7 +151,7 @@ def all_cards(root: Path) -> list[LearnerCard]:
 
 def due_cards(root: Path, now: datetime) -> list[LearnerCard]:
     due = [c for c in all_cards(root) if not c.suspended and c.due <= now]
-    stale = _stale_ids(root, due, now)
+    stale = stale_ids(root, due, now)
     return sorted((c for c in due if c.id not in stale), key=lambda c: (c.due, c.id))
 
 
@@ -229,7 +230,7 @@ def resolve_misconception(root: Path, mid: str, now: datetime | None = None) -> 
 
 def concept_status(root: Path, now: datetime) -> list[ConceptStatus]:
     cards, log, open_mis = all_cards(root), reviews(root), misconceptions(root)
-    stale = _stale_ids(root, cards, now)
+    stale = stale_ids(root, cards, now)
     result = []
     for concept in sorted({c.concept for c in cards} | {m["concept"] for m in open_mis}):
         mine = [c for c in cards if c.concept == concept]

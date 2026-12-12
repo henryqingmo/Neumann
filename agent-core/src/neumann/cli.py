@@ -17,7 +17,8 @@ from pathlib import Path
 
 import yaml
 
-from neumann.freshness import check_freshness
+from neumann.freshness import DependencyGraph, check_freshness
+from neumann.gaps import Gap, learning_gaps
 from neumann.lint import lint_vault
 from neumann.page import load_page
 from neumann.skills import check_skill, default_skill_dirs, link_skills, promote_skill, skills_source
@@ -36,9 +37,9 @@ from neumann.doctor import run_checks
 from neumann.evals import grade, load_questions, record, render_prompt
 from neumann.instructions import default_instruction_files, install_instructions
 from neumann.hooks import install_hook, pre_commit_problems
-from neumann.tasks import list_tasks, start_task
+from neumann.tasks import finish_task, list_tasks, start_task
 from neumann.vaultgit import init_vault
-from neumann.workflow import WorkflowError, check_drafts, cite, promote, verify
+from neumann.workflow import WorkflowError, check_drafts, cite, dependency_pins, promote, verify
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schema" / "page-schema.md"
 
@@ -55,6 +56,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p = sub.add_parser("read", parents=[vault], help="print a wiki page after its trust and freshness")
     p.add_argument("page", help="page id (filename without .md)")
+    p = sub.add_parser("deps", parents=[vault], help="show prerequisites and all pages affected by a change")
+    p.add_argument("page")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
     p = sub.add_parser("check", parents=[vault], help="validate drafts as they would be once promoted")
     p.add_argument("drafts", nargs="*", help="draft ids (default: all)")
@@ -83,8 +87,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("hook", parents=[vault], help="run a vault hook (git calls this)")
     p.add_argument("name", choices=["pre-commit"])
     p = sub.add_parser("task", parents=[vault], help="task notes: the Engineer's working memory")
-    p.add_argument("action", choices=["start", "list"])
-    p.add_argument("title", nargs="?", help="task title (for start)")
+    p.add_argument("action", choices=["start", "list", "finish"])
+    p.add_argument("title", nargs="?", help="title for start, task ID for finish")
+    p.add_argument("--blocked", action="store_true", help="finish with an unresolved blocker")
     p = sub.add_parser("learn", help="the learner model: cards, graded reviews, misconceptions")
     learn = p.add_subparsers(dest="learn_cmd", required=True)
     q = learn.add_parser("add", parents=[vault], help="add a card for a wiki concept")
@@ -113,6 +118,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     q.add_argument("misconception")
     q = learn.add_parser("suspend", parents=[vault], help="stop showing a bad card")
     q.add_argument("card")
+    q = learn.add_parser("gaps", parents=[vault], help="suggest study topics from task notes and recall evidence")
+    q.add_argument("--task", help="limit to one task ID from task list")
+    q.add_argument("--json", action="store_true")
     learn.add_parser("status", parents=[vault], help="recall per concept, from graded reviews")
     p = sub.add_parser("dial", parents=[vault], help="per-topic do / explain / guide setting")
     p.add_argument("topic", nargs="?", help="a wiki page id or a short topic such as debugging")
@@ -145,6 +153,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "lint": _lint,
         "read": _read,
         "status": _status,
+        "deps": _deps,
         "check": _check,
         "promote": _promote,
         "verify": _verify,
@@ -213,16 +222,32 @@ def _read(args, root: Path, today: date, confirm) -> int:
     return 0
 
 
+def _deps(args, root: Path, today: date, confirm) -> int:
+    graph = DependencyGraph(load_config(root), today)
+    affected = graph.affected(args.page)
+    page = graph.page(args.page) if args.page in graph.paths else None
+    required = page.depends_on if page else []
+    if args.json:
+        print(json.dumps({"page": args.page, "exists": page is not None, "depends_on": required, "affected": affected}))
+    else:
+        print(f"{args.page}{'' if page else ' (missing)'} depends on: {', '.join(required) or 'none'}")
+        print(f"{len(affected)} downstream page(s)")
+        for key, depth in affected.items():
+            print(f"  {key}  ({depth} hop{'s' if depth != 1 else ''})")
+    return 0
+
+
 def _status(args, root: Path, today: date, confirm) -> int:
     config = load_config(root)
     print(f"vault: {root} ({config.deployment or 'deployment not set'})")
+    graph = DependencyGraph(config, today)
     rows = []
     for path in page_files(root):
         page, _ = load_page(path, root)
         if page is None:
             rows.append(("invalid", "-", "-", path.stem))
             continue
-        signals = check_freshness(page, config, today)
+        signals = check_freshness(page, config, today, graph=graph)
         rows.append((str(derive_trust(page, signals)), str(page.inferred_count), str(len(signals)), page.id))
     print(f"{'trust':10} {'inferred':>8} {'signals':>7}  page")
     for trust, inferred, signals, page_id in sorted(rows):
@@ -266,6 +291,9 @@ def _promote(args, root: Path, today: date, confirm) -> int:
         print("\n".join(diff))
     else:
         print(reviewed.decode("utf-8"))
+    pins = dependency_pins(root, r.page, today)
+    if pins:
+        print("Check these prerequisites before approval: " + ", ".join(pins))
     decision = confirm(f"Promote drafts/{r.id}.md into the wiki?")
     if decision is None:
         return _needs_terminal(f"neumann promote {r.id}")
@@ -274,7 +302,7 @@ def _promote(args, root: Path, today: date, confirm) -> int:
         return 1
     if not r.path.is_file() or r.path.read_bytes() != reviewed:
         raise WorkflowError("draft changed while awaiting approval; review it again")
-    result = promote(root, r.id, today)
+    result = promote(root, r.id, today, expected_pins=pins)
     print(f"Promoted to {result.path.relative_to(root)} ({result.kind}); index and log updated.")
     return 0
 
@@ -294,6 +322,9 @@ def _verify(args, root: Path, today: date, confirm) -> int:
     print(f"{args.page}: {page.title if page else '(unreadable)'}")
     for s in signals:
         print(f"  {s.kind}{f' ({s.source_id})' if s.source_id else ''}: {s.message}")
+    pins = dependency_pins(root, page, today) if page else {}
+    if pins:
+        print("Check these prerequisites before approval: " + ", ".join(pins))
     decision = confirm(f"Have you checked every claim in {args.page} against its sources as they are now?")
     if decision is None:
         return _needs_terminal(f"neumann verify {args.page} --as {human}")
@@ -302,7 +333,7 @@ def _verify(args, root: Path, today: date, confirm) -> int:
         return 1
     if not path.is_file() or path.read_bytes() != reviewed:
         raise WorkflowError("page changed while awaiting approval; review it again")
-    verify(root, args.page, human, today)
+    verify(root, args.page, human, today, expected_pins=pins)
     print(f"Recorded human:{human} on {args.page}; sources re-anchored, review date reset, log updated.")
     return 0
 
@@ -351,6 +382,17 @@ def _hook(args, root: Path, today: date, confirm) -> int:
 
 
 def _task(args, root: Path, today: date, confirm) -> int:
+    if args.action == "finish":
+        if not args.title:
+            raise WorkflowError("task finish needs an ID from task list")
+        gaps = learning_gaps(root, datetime.now(timezone.utc), args.title)
+        status = "blocked" if args.blocked else "done"
+        finish_task(root, args.title, status)
+        print(f"{args.title}: {status}")
+        _print_gaps(gaps)
+        return 0
+    if args.blocked:
+        raise WorkflowError("--blocked belongs to task finish")
     if args.action == "start":
         if not args.title:
             print("neumann: `task start` needs a title", file=sys.stderr)
@@ -377,11 +419,25 @@ def _eval(args, root: Path, today: date, confirm) -> int:
     return 0
 
 
+def _print_gaps(gaps: list[Gap]) -> None:
+    print(f"{len(gaps)} study suggestion(s)")
+    for gap in gaps:
+        print(f"{gap.concept or '(unlinked)'}: {', '.join(gap.reasons)}")
+        print(f"  Next: {gap.action}")
+        print(f"  Evidence: {', '.join(gap.evidence)}")
+
+
 def _learn(args, root: Path, today: date, confirm) -> int:
     now = datetime.now(timezone.utc)
     cmd = args.learn_cmd
     if cmd == "add":
         print(learner.add_card(root, args.concept, args.question, args.answer, now, probe_for=args.probe_for))
+    elif cmd == "gaps":
+        gaps = learning_gaps(root, now, args.task)
+        if args.json:
+            print(json.dumps([vars(gap) for gap in gaps]))
+        else:
+            _print_gaps(gaps)
     elif cmd == "due":
         due = learner.due_cards(root, now)
         for card in due[: args.limit]:

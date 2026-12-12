@@ -15,8 +15,9 @@ The task note in `tasks/` is the Engineer's working memory: everything about thi
 2. **As you work,** fill in the note's sections:
    - **Goal:** one or two sentences.
    - **Findings:** one bullet each, with its evidence. Evidence is code at a commit (`neumann cite repo://<repo>/<path>#L10-L20`), the command you ran and what it printed, or a document URL.
-   - **Decisions** and **open questions.**
-3. **Finish.** Set `status: done` (or `blocked`, saying why) in the note's frontmatter, then fill in **Worth keeping**.
+   - **Decisions** and **open questions.** Link the actual wiki IDs used in the work, e.g. `[[retry-policy]]`. Put unresolved questions in separate bullets. Mark resolved ones with `- [x]`.
+   - **Learning gaps:** when the user identifies uncertainty or an answer reveals a specific difficulty, record a short, factual observation and the relevant `[[page-id]]` in an unchecked bullet. Avoid diagnosing someone from a failed build or unfamiliar code alone. Never copy logs, metrics or user data into work notes.
+3. **Finish.** Fill in **Worth keeping** and record any blocker. Run `neumann task finish <task-id>` (add `--blocked` for a blocker). It updates the note and identifies possible learning gaps. In explain or guide mode, use the best supported suggestion to choose a follow-up question. In do mode, skip exercises. Never turn a suggestion into a review, misconception or grade automatically.
 4. **Promote only what transfers.** For each item in Worth keeping, ask: would this help on a different task, in a different file? If yes, write a draft page following the neumann-ingest skill:
    - usually a `lesson`, `concept` or `procedure` page;
    - cite the code in place with `repo://` at a commit that contains it.

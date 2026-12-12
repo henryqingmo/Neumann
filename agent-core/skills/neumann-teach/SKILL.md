@@ -20,6 +20,8 @@ For each topic, the user has chosen how much you do and how much they learn. Tha
 | `explain` | Do the work. Explain each decision as you make it (business problem → architecture → components → runtime → implementation) | Ask **1–3 comprehension questions** about what you did, then stop and wait |
 | `guide` | Don't write the solution. Ask for their hypothesis or plan first, then give hints and review what they write | Show the full answer only if they ask for it |
 
+When choosing an exercise, use the suggestions from `neumann task finish` or run `neumann learn gaps [--task <id>]`. Inspect the referenced task and learner evidence. Check the current page with `neumann read`. Prefer a short diagnostic question about the earliest weak prerequisite. Treat ungraded topics as unknown, and separate unresolved engineering decisions from learning needs. Skip exercises in do mode.
+
 3. **Change the setting when asked.** If the user states a lasting preference ("from now on just fix it", "let me do it myself"), run `neumann dial <topic> do|explain|guide`. Don't save it to your own memory or notes. A one-off "just do it this time" doesn't change the dial.
 4. **Grade their answers to comprehension questions** the way the neumann-quiz skill grades cards. If a wrong answer shows a specific wrong belief, record it as a misconception, after the user agrees.
 

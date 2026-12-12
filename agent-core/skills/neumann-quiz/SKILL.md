@@ -22,6 +22,8 @@ The learner model measures what the user actually remembers, from graded answers
 
 ## When nothing is due, or the user wants to learn a page
 
+For study suggestions from engineering work, run `neumann learn gaps`. Check the evidence and ask which topic to practise. A suggestion is never a graded answer. If the prerequisite or page is stale, address that first.
+
 Make cards from the page's **cited** claims (`neumann read <page>`), never from its `^[inferred]` ones:
 - one fact per card;
 - a short answer;
