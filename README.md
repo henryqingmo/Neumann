@@ -20,7 +20,7 @@ Every wiki claim cites raw evidence (a URL, a file in `raw/`, or code pinned to 
 ```bash
 cd agent-core
 uv run pytest -q
-uv run neumann lint path/to/vault
+uv run neumann lint --vault path/to/vault
 ```
 
 The page contract is in [`agent-core/schema/page-schema.md`](agent-core/schema/page-schema.md).

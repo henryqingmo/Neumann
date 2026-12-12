@@ -9,7 +9,7 @@ The field names follow Google's Open Knowledge Format (OKF) v0.2 where OKF has a
 | Folder | Store | Written by |
 |---|---|---|
 | `raw/` | Immutable source copies (personal vault) | You, or ingest with your approval |
-| `wiki/` | Compiled knowledge (semantic memory) | Librarian, via promotion from `drafts/` |
+| `wiki/` | Compiled knowledge (semantic memory) | Only `neumann promote` and `neumann verify`, run by you |
 | `learner/` | Learner model: cards, mastery, misconceptions | Mentor |
 | `tasks/` | Task context (episodic memory) | Engineer |
 | `drafts/` | Review inbox: anything waiting for promotion | Any role |
@@ -85,16 +85,32 @@ Work vaults should use `https://` pointers with `revision` or `last_modified` ra
 
 There is no `trust` or `confidence` field. A page's trust is computed every time it is read, from `sources`, `verified`, `status`, `superseded_by` and the freshness signals. A stored score goes stale; a derived one can't. See `src/neumann/trust.py`.
 
+## Review clock
+
+A vault's `neumann.toml` can set how long each page type stays fresh:
+
+```toml
+[review_days]
+default = 180
+service = 60
+```
+
+- **`neumann promote`** sets `stale_after` to today plus that many days, unless the draft already has one.
+- **`neumann verify`** resets it the same way.
+- **No period for a type:** pages of that type don't expire. If such a page is verified after its `stale_after` has passed, verify removes the field.
+
 ## log.md
 
 Append-only, newest last, one heading per event (Karpathy's format, so `grep '^## \[' wiki/log.md` lists history):
 
 ```markdown
-## [2026-12-12] ingest | LLM Wiki gist
-Created [[llm-wiki-pattern]] from raw/karpathy-llm-wiki.md.
+## [2026-12-12] promote | LLM Wiki pattern
+New page [[llm-wiki-pattern]] from drafts/llm-wiki-pattern.md.
 ```
 
-Operations: `ingest`, `query`, `promote`, `verify`, `supersede`, `lint`. This differs from OKF's newest-first `log.md`: append-only is what git diffs and audits want.
+Operations: `ingest`, `query`, `promote`, `verify`, `supersede`, `lint`.
+- `neumann promote` and `neumann verify` write their own entries. Agents don't edit `log.md`, so the log records only changes the user approved.
+- This differs from OKF's newest-first `log.md`: append-only is what git diffs and audits want.
 
 ## index.md
 

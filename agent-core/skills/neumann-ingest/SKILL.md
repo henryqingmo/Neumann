@@ -1,0 +1,43 @@
+---
+name: neumann-ingest
+description: Use when the user shares a document, URL, paper, notes, transcript or code location and wants it added to their Neumann wiki, vault or knowledge base ("add this to my wiki", "ingest this", "remember this source"), or when a Neumann wiki page needs correcting from a source.
+---
+
+# Ingesting a source into Neumann
+
+## Overview
+
+Neumann's wiki changes only with the user's approval. Ingesting means keeping the evidence, then writing **drafts** that cite it. You never write to `wiki/` and never promote.
+
+## Steps
+
+1. `neumann status` prints the vault path and its deployment (`personal` or `work`). If it fails, ask the user where their vault is.
+2. `neumann schema` prints the page contract. Read it once per session.
+3. Keep the evidence:
+   - **Personal vault:** save the source text to `<vault>/raw/<topic>/<name>.md`. For a URL, put the URL and today's date at the top of the readable text. Never edit a `raw/` file afterwards.
+   - **Work vault:** don't copy internal documents. Cite the URL, with its revision or last-modified date.
+   - **Code:** cite it in place as `repo://<repo>/<path>#L10-L40`, using a repo listed in the vault's `neumann.toml`.
+4. `neumann cite <url | raw/file | repo://...>` prints the `sources:` entry with the hash or commit filled in. Paste it, and don't compute hashes yourself.
+5. Write drafts as `<vault>/drafts/<page-id>.md`:
+   - one `type: source` page summarising the source;
+   - a new page, or an update, for each concept, term, service or decision it teaches. To update a wiki page, copy `wiki/<id>.md` to `drafts/<id>.md` and edit the copy.
+6. `neumann check` validates the drafts. Fix every error; warnings about pages nobody has written yet are fine.
+7. Tell the user which drafts exist. They approve each one with `neumann promote <id>` in their own terminal, or you can walk them through them with the neumann-review skill.
+
+## Page rules
+
+The full detail is in `neumann schema`.
+
+| Do | Instead of |
+|---|---|
+| End every claim with `[^source-id]` | Citing a wiki page or draft as a source. Link those with `[[id]]` |
+| Tag your own reasoning `^[inferred]` | Presenting inference as something the source says |
+| Set `generated: {by: <your model id>, at: <today>}` | Adding `verified`. Only the user confirms, via `neumann verify` |
+| Leave `status` out | Writing `status: draft`, which marks lifecycle, not "unreviewed". The `drafts/` folder already says that |
+| Leave `wiki/index.md` and `wiki/log.md` alone | Logging the ingest. `neumann promote` writes the log entry |
+| Keep the source's qualifiers and units | Filling gaps from memory without `^[inferred]` |
+
+## Common mistakes
+
+- **Promoting.** Don't offer to promote, and don't move files into `wiki/` yourself. Promotion is the user's decision, and `neumann promote` refuses to run unless a person is at a terminal.
+- **Citing what you didn't read.** Only cite sources you actually read in this session.
