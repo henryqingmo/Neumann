@@ -14,9 +14,11 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
+from neumann.errors import GitError, WorkflowError
 from neumann.lint import freshness_issues, unresolved_link_issue
 from neumann.page import Issue, Page, load_page, read_frontmatter, write_frontmatter
-from neumann.vault import draft_files, find_page_file, load_config, page_files, review_days
+from neumann.vault import draft_files, find_page_file, load_config, page_files, review_days, slugify
+from neumann.vaultgit import commit_paths, is_repo
 
 TYPE_HEADINGS = {
     "term": "Terms",
@@ -32,8 +34,6 @@ TYPE_HEADINGS = {
 _HUMAN_NAME = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
 
-class WorkflowError(Exception):
-    pass
 
 
 # --- index.md and log.md -------------------------------------------------
@@ -138,7 +138,20 @@ def promote(root: Path, draft_id: str, today: date) -> Promotion:
     verb = "New page" if result.kind == "new" else "Updated"
     detail = f"{verb} [[{draft_id}]] from drafts/{draft_id}.md."
     _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "promote", page.title or draft_id, detail))
+    raw = [s.path for s in page.sources if s.kind == "raw"]
+    paths = [str(target.relative_to(root)), "wiki/index.md", "wiki/log.md", f"drafts/{draft_id}.md", *raw]
+    _commit(root, paths, f"promote: {draft_id}")
     return Promotion(draft_id, result.kind, target)
+
+
+def _commit(root: Path, paths: list[str], message: str) -> None:
+    """Commit an approved change, so anything else uncommitted under wiki/ stands out."""
+    if not is_repo(root):
+        return
+    try:
+        commit_paths(root, paths, message)
+    except GitError as exc:
+        raise WorkflowError(f"the change was written but committing it failed: {exc}") from exc
 
 
 # --- verify --------------------------------------------------------------
@@ -185,6 +198,7 @@ def verify(root: Path, page_id: str, human: str, today: date) -> Path:
     write_frontmatter(path, fm, body)
     detail = f"human:{human} checked [[{page_id}]] against its {len(page.sources)} source(s) as they are today."
     _update_special(root, "log.md", "# Log", lambda t: append_log(t, today, "verify", page.title or page_id, detail))
+    _commit(root, [str(path.relative_to(root)), "wiki/log.md"], f"verify: {page_id}")
     return path
 
 
@@ -212,13 +226,13 @@ def cite(root: Path, resource: str, source_id: str | None, today: date) -> dict:
     if resource.startswith(("https://", "http://")):
         parsed = urlparse(resource)
         last = Path(parsed.path.rstrip("/")).stem or parsed.netloc
-        return {"id": source_id or _slug(last), "resource": resource, "accessed": today}
+        return {"id": source_id or slugify(last), "resource": resource, "accessed": today}
     if resource.startswith("repo://"):
         m = re.match(r"\Arepo://([^/#]+)/([^#]+)", resource)
         if not m:
             raise WorkflowError("code sources look like repo://<repo>/<path>#L10-L40")
         repo, path = m.group(1), m.group(2)
-        sid = source_id or _slug(Path(path).stem)
+        sid = source_id or slugify(Path(path).stem)
         commit = _head_commit(load_config(root).repos.get(repo), sid, repo, path)
         return {"id": sid, "resource": resource, "commit": commit}
     if local.startswith("raw/"):
@@ -226,9 +240,6 @@ def cite(root: Path, resource: str, source_id: str | None, today: date) -> dict:
         if not file.is_file():
             raise WorkflowError(f"{local} does not exist; save the source there first")
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
-        return {"id": source_id or _slug(file.stem), "resource": local, "sha256": digest}
+        return {"id": source_id or slugify(file.stem), "resource": local, "sha256": digest}
     raise WorkflowError("sources are https:// URLs, repo://<repo>/<path> code, or raw/<file> copies")
 
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "source"

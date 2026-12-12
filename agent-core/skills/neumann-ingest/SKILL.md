@@ -21,7 +21,7 @@ Neumann's wiki changes only with the user's approval. Ingesting means keeping th
 5. Write drafts as `<vault>/drafts/<page-id>.md`:
    - one `type: source` page summarising the source;
    - a new page, or an update, for each concept, term, service or decision it teaches. To update a wiki page, copy `wiki/<id>.md` to `drafts/<id>.md` and edit the copy.
-6. `neumann check` validates the drafts. Fix every error; warnings about pages nobody has written yet are fine.
+6. `neumann check` validates the drafts. Fix every error; warnings about pages nobody has written yet are fine. If it says the inbox is over its limit, stop adding drafts and ask the user to review the waiting ones first.
 7. Tell the user which drafts exist. They approve each one with `neumann promote <id>` in their own terminal, or you can walk them through them with the neumann-review skill.
 
 ## Page rules

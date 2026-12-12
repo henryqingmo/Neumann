@@ -14,6 +14,7 @@ from pathlib import Path
 from neumann.freshness import check_freshness
 from neumann.page import Issue, Page, extract_links, load_page
 from neumann.vault import VaultConfig, load_config, page_files
+from neumann.vaultgit import is_repo, uncommitted_wiki
 
 SEVERITY = {
     "id-duplicate": "error",
@@ -22,6 +23,7 @@ SEVERITY = {
     "orphan": "warning",
     "not-in-index": "warning",
     "log-format": "warning",
+    "wiki-uncommitted": "error",
     # Freshness signals, see freshness.py
     "stale-expired": "warning",
     "source-changed": "warning",
@@ -50,7 +52,7 @@ def unresolved_link_issue(page: Page, known: set[str]) -> Issue | None:
     return Issue("link-unresolved", SEVERITY["link-unresolved"], page.id, f"links to pages not written yet: {targets}")
 
 
-def lint_vault(root: Path, today: date) -> list[Issue]:
+def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
     config = load_config(root)
     issues: list[Issue] = []
 
@@ -99,5 +101,14 @@ def lint_vault(root: Path, today: date) -> list[Issue]:
         ]
         if bad:
             issue("log-format", "log", f"headings must be `## [YYYY-MM-DD] op | title`; bad: {bad}")
+
+    if check_git and is_repo(root):
+        for path in uncommitted_wiki(root):
+            issue(
+                "wiki-uncommitted",
+                Path(path).stem,
+                f"{path} was changed outside `neumann promote`/`verify` (uncommitted). "
+                "Put the change in drafts/ instead, or restore it with `git checkout -- " + path + "`",
+            )
 
     return sorted(issues, key=lambda i: (i.page, i.code))

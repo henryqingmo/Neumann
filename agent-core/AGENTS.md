@@ -6,7 +6,11 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 
 - Tests: `uv run pytest -q`
 - Install for every agent tool: `uv tool install --editable .`, then `neumann skills link` (symlinks `skills/` into `~/.agents/skills` and `~/.claude/skills`).
-- Any agent may run: `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`.
+- Any agent may run:
+  - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
+  - `task start "<title>"` and `task list`;
+  - `eval questions <answers.yaml>` and `eval grade <answers.yaml> --label <run> --record`.
+- New vault: `neumann init <path> --deployment personal|work`. It creates the stores, settings, `AGENTS.md`, git and the pre-commit hook. `neumann hooks install` adds the hook to an existing vault.
 - Only the user runs `neumann promote <draft>` and `neumann verify <page>`. They ask for confirmation at a terminal and refuse otherwise.
 - Which vault: `--vault`, else `$NEUMANN_VAULT`, else the vault you're inside, else `vault` in `~/.config/neumann/config.toml`.
 
@@ -21,9 +25,14 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `workflow.py`: check, promote, verify, cite.
   - `vault.py`: layout, settings, finding the vault.
   - `skills.py`: linking skills into agent tools.
+  - `vaultgit.py`: `neumann init`, commits for promote and verify, and the uncommitted-wiki check.
+  - `hooks.py`: the vault pre-commit hook.
+  - `tasks.py`: task notes.
+  - `evals.py`: known-answer evals.
   - `cli.py`.
+- `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`). They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
+- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`) and the Engineer's `neumann-task`. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 

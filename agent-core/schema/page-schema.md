@@ -99,6 +99,17 @@ service = 60
 - **`neumann verify`** resets it the same way.
 - **No period for a type:** pages of that type don't expire. If such a page is verified after its `stale_after` has passed, verify removes the field.
 
+## Keeping wiki/ honest
+
+A vault is a git repository. `neumann promote` and `neumann verify` commit exactly what they change, so `wiki/` is always clean between approvals. Two checks follow from that:
+
+- **Lint** reports `wiki-uncommitted` (an error) for any page changed outside promote and verify.
+- **The pre-commit hook** (`neumann hooks install`) rejects a commit that changes a wiki page without a matching `wiki/log.md` entry, or that leaves the vault with lint errors.
+
+Both checks live in the vault, so they hold whichever agent tool writes to it. A person can still bypass the hook with `git commit --no-verify`; agents never do.
+
+`[inbox] max_drafts` caps the review queue: `neumann check` fails once `drafts/` holds more than that, so agents stop adding drafts until you've reviewed.
+
 ## log.md
 
 Append-only, newest last, one heading per event (Karpathy's format, so `grep '^## \[' wiki/log.md` lists history):
