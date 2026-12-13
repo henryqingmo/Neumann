@@ -19,19 +19,30 @@ class CommandFailed(MediaError):
     """The tool started but returned a nonzero status."""
 
 
-def run(*command, timeout=600):
-    # Don't pass the video skill's key to external commands.
+def run(program, *args, timeout=600):
+    # Media names and URLs are arguments only. Keep the program list closed,
+    # use no shell, and never pass the video skill's key to subprocesses.
     env = {k: v for k, v in os.environ.items() if k != "NEUMANN_GEMINI_FREE_KEY"}
+    options = dict(stdin=subprocess.DEVNULL, capture_output=True, shell=False,
+                   env=env, timeout=timeout, check=True)
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                env=env, timeout=timeout, check=True)
+        if program == "ffmpeg":
+            result = subprocess.run(["ffmpeg", *args], **options)
+        elif program == "ffprobe":
+            result = subprocess.run(["ffprobe", *args], **options)
+        elif program == "yt-dlp":
+            result = subprocess.run(["yt-dlp", *args], **options)
+        elif program == "uv":
+            result = subprocess.run(["uv", *args], **options)
+        else:
+            raise MediaError("unsupported media program")
     except FileNotFoundError:
-        raise MediaError(f"{command[0]} is missing. Install it and retry.") from None
+        raise MediaError(f"{program} is missing. Install it and retry.") from None
     except subprocess.TimeoutExpired:
-        raise MediaError(f"{command[0]} timed out after {timeout}s") from None
+        raise MediaError(f"{program} timed out after {timeout}s") from None
     except subprocess.CalledProcessError as error:
         # Tool output may contain signed media URLs.
-        raise CommandFailed(f"{command[0]} failed (exit {error.returncode})") from None
+        raise CommandFailed(f"{program} failed (exit {error.returncode})") from None
     return result.stdout.decode("utf-8", errors="replace")
 
 

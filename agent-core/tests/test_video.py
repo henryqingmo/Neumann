@@ -456,6 +456,28 @@ def test_sampling_respects_frame_budget_and_long_scenes(video, monkeypatch):
     assert len(samples) == 3 and samples[-1] >= 60
 
 
+def test_media_runner_only_invokes_known_programs(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import local_media
+
+    calls = []
+
+    def capture(argv, **options):
+        calls.append(argv)
+        assert options["shell"] is False and options["stdin"] == subprocess.DEVNULL
+        assert "NEUMANN_GEMINI_FREE_KEY" not in options["env"]
+        return subprocess.CompletedProcess(argv, 0, b"ok")
+
+    monkeypatch.setenv("NEUMANN_GEMINI_FREE_KEY", "test-only")
+    monkeypatch.setattr(subprocess, "run", capture)
+    with pytest.raises(local_media.MediaError, match="unsupported"):
+        local_media.run("other-program", "--version")
+    assert not calls
+    for program in ("ffmpeg", "ffprobe", "yt-dlp", "uv"):
+        assert local_media.run(program, "lecture & notes.mp4") == "ok"
+        assert calls[-1] == [program, "lecture & notes.mp4"]
+
+
 @pytest.mark.skipif(not all(map(shutil.which, ("ffmpeg", "ffprobe"))), reason="FFmpeg tools unavailable")
 def test_short_opening_slide_and_second_language_track(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
