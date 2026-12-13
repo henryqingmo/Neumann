@@ -16,8 +16,9 @@ BLOCK_START = "<!-- neumann:start (managed by `neumann instructions install`; ed
 BLOCK_END = "<!-- neumann:end -->"
 BODY = """\
 ## Neumann
-I keep a Neumann vault (`neumann status` shows where). Before fixing, building, debugging or explaining code for me, run `neumann dial <topic>` and follow the neumann-teach skill; for non-trivial engineering tasks also keep a task note with the neumann-task skill. If your tool doesn't load skills itself, read `~/.agents/skills/<name>/SKILL.md`.
+I keep a Neumann vault (`neumann status` shows where). Before engineering work or explanations, run `neumann dial <topic>` and follow neumann-teach. Use neumann-task for non-trivial assignments, including deployments and rollbacks. If your tool doesn't load skills itself, read `~/.agents/skills/<name>/SKILL.md`.
 Never edit the vault's `wiki/` directly: new knowledge goes to `drafts/`, and only I promote or verify."""
+MANAGED_BLOCK = f"{BLOCK_START}\n{BODY}\n{BLOCK_END}"
 
 # Global instruction files, by tool. A file is a target when its tool's folder exists.
 CANDIDATES = (
@@ -33,16 +34,15 @@ def default_instruction_files(home: Path) -> list[Path]:
 
 
 def install_instructions(targets: list[Path]) -> list[tuple[Path, str]]:
-    block = f"{BLOCK_START}\n{BODY}\n{BLOCK_END}"
     pattern = re.compile(re.escape(BLOCK_START.split(" (")[0]) + r".*?" + re.escape(BLOCK_END), re.DOTALL)
     report = []
     for target in targets:
         text = target.read_text(encoding="utf-8") if target.exists() else ""
         if pattern.search(text):
-            new = pattern.sub(lambda _: block, text, count=1)
+            new = pattern.sub(lambda _: MANAGED_BLOCK, text, count=1)
             status = "unchanged" if new == text else "updated"
         else:
-            new = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block + "\n"
+            new = (text.rstrip("\n") + "\n\n" if text.strip() else "") + MANAGED_BLOCK + "\n"
             status = "added"
         if new != text:
             target.write_text(new, encoding="utf-8")

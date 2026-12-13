@@ -55,3 +55,12 @@ def test_never_replaces_a_skill_it_did_not_link(tmp_path):
 def test_default_targets_are_the_skill_folders_that_exist(tmp_path):
     (tmp_path / ".agents" / "skills").mkdir(parents=True)
     assert default_skill_dirs(tmp_path) == [tmp_path / ".agents" / "skills"]
+
+
+def test_first_link_targets_only_detected_tools(tmp_path):
+    assert default_skill_dirs(tmp_path) == []
+    (tmp_path / ".claude").mkdir()
+    assert default_skill_dirs(tmp_path) == [tmp_path / ".claude/skills"]
+    (tmp_path / ".codex").mkdir()
+    assert default_skill_dirs(tmp_path) == [tmp_path / ".agents/skills", tmp_path / ".claude/skills"]
+    assert not (tmp_path / ".agents").exists()
