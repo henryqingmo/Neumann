@@ -5,7 +5,7 @@ Neumann's personal-deployment memory. Personal projects and general CS only: no 
 - Page rules: `neumann schema`. Read them before writing any page.
 - Find pages with `neumann search "<terms>" --related 3` and trace connections with `neumann related <page-id>`. Read the full page and trust checks with `neumann read <page-id>`.
 - Check the wiki: `neumann lint`. Check drafts: `neumann check`.
-- Skills for the work itself: `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`.
+- Use `neumann-video` for recordings and `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify` for the rest of the library.
 
 ## Rules
 
