@@ -15,6 +15,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - Global instructions: `neumann instructions install` adds a three-line block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and the other tools' files. It is what makes a plain "fix this" reach the dial and task skills.
 - The dial: `neumann dial [topic] [do|explain|guide]`. Seeds come from `neumann.toml [dial]`; the user's own choices go in `learner/dial.toml`.
 - Any agent may run:
+  - `neumann status --brief`, `search "<terms>" [--related 3]`, `search --source "<resource>" --all`, `related <page> [--direction in|out|both] [--relation calls]`, `reindex`. Search and related support `--json`.
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
   - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;
@@ -32,6 +33,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `page.py`: per-page rules.
   - `lint.py`: vault-wide rules.
   - `freshness.py`: git, hash and transitive dependency checks. Only `depends_on` declares prerequisites.
+  - `index.py` and `retrieval.py`: disposable SQLite FTS5 and relationship indexes. Recheck trust on every retrieval. Bump the cache version when the indexed representation changes.
   - `trust.py`: derived trust.
   - `workflow.py`: check, promote, verify, cite.
   - `vault.py`: layout, settings, finding the vault.

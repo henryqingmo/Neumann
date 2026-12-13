@@ -3,7 +3,7 @@
 Neumann's personal-deployment memory. Personal projects and general CS only: no TikTok code, docs, tickets or logs ever go in here.
 
 - Page rules: `neumann schema`. Read them before writing any page.
-- What's in the vault and how far to trust it: `neumann status`, and `neumann read <page-id>` for a single page.
+- Find pages with `neumann search "<terms>" --related 3` and trace connections with `neumann related <page-id>`. Read the full page and trust checks with `neumann read <page-id>`.
 - Check the wiki: `neumann lint`. Check drafts: `neumann check`.
 - Skills for the work itself: `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`.
 

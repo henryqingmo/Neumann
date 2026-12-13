@@ -18,12 +18,14 @@ PAGE_TYPES = {"term", "concept", "service", "tool", "procedure", "decision", "le
 LIFECYCLE = {"draft", "stable", "deprecated"}
 REQUIRED = ("type", "title", "summary", "generated", "sources")
 NO_SOURCES_ALLOWED = {"question"}
+RELATIONS = {"calls", "implemented_by", "deployed_via", "owned_by", "requires", "affected_by"}
 
 SEVERITY = {
     "frontmatter-missing": "error",
     "frontmatter-invalid": "error",
     "field-missing": "error",
     "field-invalid": "error",
+    "relation-invalid": "error",
     "no-sources": "error",
     "source-invalid": "error",
     "wiki-cites-wiki": "error",
@@ -86,6 +88,7 @@ class Page:
     valid_from: date | None = None
     superseded_by: str | None = None
     tags: list[str] = field(default_factory=list)
+    relations: dict[str, list[str]] = field(default_factory=dict)
     depends_on: list[str] = field(default_factory=list)
     dependency_revisions: dict[str, str] = field(default_factory=dict)
     revision: str = ""
@@ -93,6 +96,18 @@ class Page:
     citations: set[str] = field(default_factory=set)
     links: set[str] = field(default_factory=set)
     inferred_count: int = 0
+
+    @property
+    def relation_targets(self) -> set[str]:
+        return {name for names in self.relations.values() for name in names}
+
+
+def _bare_ids(value) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(d, str) and d.strip() and d == d.strip() and not d.endswith(".md")
+        and not any(ch in d for ch in "[]|#/\\") and d.casefold() not in ("index", "log")
+        for d in value
+    )
 
 
 def page_revision(page_id: str, fm: dict, body: str) -> str:
@@ -179,12 +194,20 @@ def load_page(path: Path, vault_root: Path) -> tuple[Page | None, list[Issue]]:
         else:
             page.superseded_by = target
 
+    relations = fm.get("relations", {})
+    if not isinstance(relations, dict):
+        issue("relation-invalid", "`relations` must map relationship names to lists of page IDs")
+    else:
+        for kind, names in relations.items():
+            if kind not in RELATIONS:
+                issue("relation-invalid", f"unknown relationship `{kind}`, choose from {sorted(RELATIONS)}")
+            elif not names or not _bare_ids(names) or len(set(names)) != len(names) or page_id in names:
+                issue("relation-invalid", f"`{kind}` needs unique bare page IDs, excluding this page")
+            else:
+                page.relations[kind] = names
+
     dependencies = fm.get("depends_on", [])
-    if not isinstance(dependencies, list) or any(
-        not isinstance(d, str) or not d.strip() or d != d.strip() or d.endswith(".md")
-        or any(ch in d for ch in "[]|#/\\") or d.casefold() in ("index", "log")
-        for d in dependencies
-    ):
+    if not _bare_ids(dependencies):
         issue("field-invalid", "`depends_on` must be a list of bare wiki page IDs")
     elif len(set(dependencies)) != len(dependencies) or page_id in dependencies:
         issue("field-invalid", "duplicate or self dependency in `depends_on`")

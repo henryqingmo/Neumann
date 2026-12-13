@@ -49,7 +49,7 @@ def freshness_issues(page: Page, config: VaultConfig, today: date, *,
 
 
 def unresolved_link_issue(page: Page, known: set[str]) -> Issue | None:
-    unresolved = sorted(page.links - known)
+    unresolved = sorted((page.links | page.relation_targets) - known)
     if not unresolved:
         return None
     targets = ", ".join(f"[[{t}]]" for t in unresolved)
@@ -81,7 +81,7 @@ def lint_vault(root: Path, today: date, check_git: bool = True) -> list[Issue]:
     known = set(files_by_id) | {name.removesuffix(".md") for name in ("index.md", "log.md")}
     inbound: dict[str, set[str]] = defaultdict(set)
     for page in pages.values():
-        for target in (page.links | set(page.depends_on)) - {page.id}:
+        for target in (page.links | page.relation_targets | set(page.depends_on)) - {page.id}:
             inbound[target].add(page.id)
         if (unresolved := unresolved_link_issue(page, known)) is not None:
             issues.append(unresolved)

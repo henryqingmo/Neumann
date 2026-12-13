@@ -11,3 +11,4 @@
 - [[superseded-dangling]] — x
 - [[dup]] — x
 - [[missing-dependency]] — x
+- [[bad-relation]] — x

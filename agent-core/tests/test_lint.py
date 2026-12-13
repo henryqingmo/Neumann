@@ -25,6 +25,7 @@ def test_planted_vault_reports_exactly_the_planted_violations():
         ("id-duplicate", "dup", "error"),
         ("log-format", "log", "warning"),
         ("dependency-stale", "missing-dependency", "warning"),
+        ("relation-invalid", "bad-relation", "error"),
     }
 
 
