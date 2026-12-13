@@ -17,6 +17,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - Any agent may run:
   - `neumann status --brief`, `search "<terms>" [--related 3]`, `search --source "<resource>" --all`, `related <page> [--direction in|out|both] [--relation calls]`, `reindex`. Search and related support `--json`.
   - When the user has configured an approved provider for this vault, `neumann embed` and `neumann search "<terms>" --hybrid` delegate embedding to the query skill. See `docs/semantic-search.md`.
+  - `neumann video <snapshot> --plan <file|-> [--write]` previews or creates lecture drafts. The video skill prepares evidence and the agent supplies reviewed notes.
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
   - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;
@@ -52,7 +53,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `cli.py`.
 - `templates/`: the `AGENTS.md` a new personal or work vault starts with.
 - `tests/fixtures/planted/`: one planted violation per lint rule. A new rule gets a planted page and a line in `tests/test_lint.py`.
-- `skills/`: the Librarian skills (`neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`), the Engineer's `neumann-task` and `neumann-propose-skill`, and the Mentor's `neumann-quiz` and `neumann-teach`. There's deliberately no request-tracing skill: in a baseline, an agent with the ingest and task skills already traced a two-service request hop by hop, with every hop cited at its commit. They use the portable Agent Skills format: `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
+- `skills/` contains the Librarian skills (`neumann-video`, `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`), the Engineer's `neumann-task` and `neumann-propose-skill`, and the Mentor's `neumann-quiz` and `neumann-teach`. There's deliberately no request-tracing skill. In a baseline, an agent with the ingest and task skills already traced a two-service request hop by hop, with every hop cited at its commit. They use the portable Agent Skills format with `name`, `description` and a markdown body, with no vendor-only fields. Test each in two agent tools (currently Codex CLI and Claude Code) before relying on it.
 
 ## Hard constraints
 

@@ -5,7 +5,7 @@ Neumann's work-deployment memory. It lives only on company storage, and the agen
 - Page rules: `neumann schema`. Read them before writing any page.
 - Find pages with `neumann search "<terms>" --related 3` and trace connections with `neumann related <page-id>`. Read the full page and trust checks with `neumann read <page-id>`.
 - Check the wiki: `neumann lint`. Check drafts: `neumann check`.
-- Skills: `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`, plus the Mentor and Engineer skills.
+- Use `neumann-video` only with approved local recordings and versioned source pointers. Other skills include `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify`, plus the Mentor and Engineer skills.
 
 ## Data rules (stricter than the personal vault)
 
