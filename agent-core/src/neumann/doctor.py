@@ -10,7 +10,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from neumann.instructions import BLOCK_END, default_instruction_files
+from neumann.instructions import MANAGED_BLOCK, default_instruction_files
 from neumann.lint import lint_vault
 from neumann.skills import default_skill_dirs
 from neumann.vault import load_config
@@ -45,7 +45,7 @@ def run_checks(root: Path, home: Path, shared_skills: Path, today: date) -> list
           else "run `neumann skills link`" + (f" (missing {missing[0]}…)" if missing else " (no skill folders found)"))
 
     files = default_instruction_files(home)
-    without = [f for f in files if not (f.is_file() and BLOCK_END in f.read_text())]
+    without = [f for f in files if not (f.is_file() and MANAGED_BLOCK in f.read_text())]
     check("global instructions", bool(files) and not without,
-          f"block present in {len(files)} file(s)" if files and not without else "run `neumann instructions install`")
+          f"block current in {len(files)} file(s)" if files and not without else "run `neumann instructions install`")
     return results

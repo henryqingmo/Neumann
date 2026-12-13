@@ -15,9 +15,9 @@ from pathlib import Path
 import yaml
 
 from neumann.errors import WorkflowError
+from neumann.instructions import default_instruction_files
 
 PORTABLE_KEYS = {"name", "description"}  # the subset every agent tool reads
-CANDIDATE_DIRS = (".agents/skills", ".claude/skills")
 
 
 def skills_source() -> Path:
@@ -25,7 +25,15 @@ def skills_source() -> Path:
 
 
 def default_skill_dirs(home: Path) -> list[Path]:
-    return [home / rel for rel in CANDIDATE_DIRS if (home / rel).is_dir()]
+    """Include installed tools on first use, before their skills folders exist."""
+    shared = home / ".agents/skills"
+    claude = home / ".claude/skills"
+    targets = []
+    if shared.is_dir() or any(f.parent != claude.parent for f in default_instruction_files(home)):
+        targets.append(shared)
+    if claude.parent.is_dir():
+        targets.append(claude)
+    return targets
 
 
 def link_skills(sources: Path | list[Path], targets: list[Path]) -> list[tuple[str, Path, str]]:

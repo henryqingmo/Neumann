@@ -8,6 +8,17 @@ A personal engineering agent: one partner with three modes over four memory stor
 
 Agents can write drafts, task notes and review records. Review promotions and verifications yourself. These CLI actions require interactive confirmation. The vault hook checks lint and matching log entries. These guardrails catch mistakes, but a terminal does not authenticate the operator. Use separate permissions for untrusted tools.
 
+## A first engineering task
+
+Start with one agent tool that can read files and run `neumann`. Use one writer at a time. Keep work and personal vaults separate and follow the [work setup guide](agent-core/docs/work-setup.md) before using internal data. Pass task IDs and page IDs between sessions so a new session can recover the evidence.
+
+Try a read-only rehearsal first. Ask “Plan the deployment of checkout build B42 to staging. Show me the checks and where each comes from. Leave the environment unchanged.”
+
+1. **Librarian.** Find the cited runbook with `neumann read <page>`. Check the current source and flag missing facts. If the wiki is empty, draft a short procedure from an approved source and review it before promotion.
+2. **Engineer.** Keep the plan and evidence in a task note. Follow the [deployment checklist](agent-core/skills/neumann-task/references/deployment.md). If you later request a rollout, the approved release pipeline handles execution. The agent needs separate access to check live state. Neumann provides guidance and record keeping.
+3. **Mentor.** In a fresh session, use `neumann learn gaps --task <id>` and `neumann learn due`. For example, ask “What evidence shows B42 is actually serving?” Wait for an answer and agreement on the rating before recording a card review.
+4. **Reuse.** Send a correction or transferable finding back to the Librarian as a draft. If a procedure worked and will recur, review the proposed skill in the same vault before running `neumann skills promote <name>` and `neumann skills link`.
+
 ## From engineering tasks to study suggestions
 
 Link relevant topics in task notes with `[[checkout]]`. Under **Open questions** or **Learning gaps**, use one bullet per question and mark resolved items with `- [x]`. For example, a task investigating duplicate orders might ask when `[[retry-policy]]` permits another attempt.
@@ -34,6 +45,8 @@ neumann learn stale             # check cards held out of practice
 A changed policy puts checkout and its downstream dependents on hold. Recheck the upstream evidence first, then verify or correct each affected page in order. The CLI records prerequisite revisions on approval. The Mentor can also use the dependency chain to identify which prerequisite to revisit after a task. See the [page schema](agent-core/schema/page-schema.md) for details.
 
 ## Upgrading existing vaults
+
+- After updating the deployment guidance, run `neumann skills link`, `neumann instructions install` and `neumann doctor`. The check covers local setup. Test your agent's routing and its access to approved tools separately.
 
 - Existing records stay on disk. Page verification now covers a specific revision of the claims and evidence. Use `neumann verify <page>` after checking a legacy or changed page.
 - Run `neumann learn stale` to list cards held out of quizzes. Check each against `neumann read <page>`. If the answer still holds, run `neumann learn revalidate <card>` yourself to retain its schedule. Otherwise suspend the old card and create a replacement. Grading now requires a nonempty `--response`.

@@ -6,7 +6,8 @@ from pathlib import Path
 import yaml
 
 from neumann.doctor import run_checks
-from neumann.instructions import install_instructions
+from neumann.cli import main
+from neumann.instructions import BLOCK_END, BLOCK_START, install_instructions
 from neumann.lint import lint_vault
 from neumann.skills import link_skills
 from neumann.vaultgit import init_vault
@@ -80,3 +81,33 @@ def test_the_global_block_points_tools_without_skill_support_at_the_skill_files(
     target = tmp_path / "AGENTS.md"
     install_instructions([target])
     assert "~/.agents/skills" in target.read_text()
+
+
+def test_fresh_tools_can_find_the_deployment_checklist(tmp_path, monkeypatch):
+    vault = init_vault(tmp_path / "vault", "work", TODAY)
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".claude").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    assert main(["skills", "link", "--vault", str(vault)]) == 0
+    assert main(["instructions", "install"]) == 0
+    assert main(["doctor", "--vault", str(vault)]) == 0
+    for folder in (".agents", ".claude"):
+        task = home / folder / "skills" / "neumann-task"
+        assert "references/deployment.md" in (task / "SKILL.md").read_text()
+        assert (task / "references/deployment.md").is_file()
+
+
+def test_doctor_flags_outdated_instructions_until_reinstalled(tmp_path):
+    vault = init_vault(tmp_path / "vault", "work", TODAY)
+    target = tmp_path / ".codex" / "AGENTS.md"
+    target.parent.mkdir()
+    target.write_text(f"{BLOCK_START}\nold wording\n{BLOCK_END}\n")
+
+    def current():
+        results = run_checks(vault, tmp_path, tmp_path / "shared", TODAY)
+        return next(ok for name, ok, _ in results if name == "global instructions")
+
+    assert not current()
+    install_instructions([target])
+    assert "deployments" in target.read_text() and current()

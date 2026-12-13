@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("skills", parents=[vault], help="link skills into agent tools; check and promote skill drafts")
     p.add_argument("action", choices=["link", "check", "promote"])
     p.add_argument("name", nargs="?", help="skill draft name (check, promote)")
-    p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: those that exist)")
+    p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: installed tools)")
     p = sub.add_parser("instructions", help="add Neumann's short block to each agent tool's global instructions")
     p.add_argument("action", choices=["install"])
     p.add_argument("--file", action="append", type=Path, help="instructions file (default: those of installed tools)")
