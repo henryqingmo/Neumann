@@ -19,6 +19,39 @@ Try a read-only rehearsal first. Ask “Plan the deployment of checkout build B4
 3. **Mentor.** In a fresh session, use `neumann learn gaps --task <id>` and `neumann learn due`. For example, ask “What evidence shows B42 is actually serving?” Wait for an answer and agreement on the rating before recording a card review.
 4. **Reuse.** Send a correction or transferable finding back to the Librarian as a draft. If a procedure worked and will recur, review the proposed skill in the same vault before running `neumann skills promote <name>` and `neumann skills link`.
 
+## Find a service, its callers and its release procedure
+
+Use the exact terms you know, including RPC names, tags and Chinese phrases.
+For example, if a wiki page for `checkout` mentions `ReserveStock`, start there.
+
+```bash
+neumann search "ReserveStock" --related 3
+neumann related checkout --relation calls --direction in --depth 2
+neumann related checkout --relation deployed_via --direction out
+neumann read staging-rollout
+```
+
+Add relationships to a draft's YAML. For example, a `checkout` page that
+calls `inventory` and ships through `staging-rollout` can include this mapping.
+
+```yaml
+relations:
+  calls: [inventory]
+  deployed_via: [staging-rollout]
+```
+
+Cite the claims in the body, then check and promote the draft as usual. The
+reverse lookup on `inventory` will now find `checkout`. Existing `[[links]]`,
+`depends_on` and `superseded_by` are also searchable. See the
+[relationship rules](agent-core/schema/page-schema.md#engineering-relationships).
+
+- `search` matches any of the supplied terms. Exact page IDs and titles come first, then weighted BM25 matches on IDs, titles, tags, summaries and bodies. `--limit` caps direct hits. `--related N` appends up to N distinct one-hop neighbors.
+- `related` follows incoming and outgoing edges by default, up to three hops with `--depth`. It shows one shortest path per distinct page. Arrows always describe the stored relationship, even when looking up callers.
+- Both commands support `--json`. By default they check freshness on each read and return only sourced or confirmed pages. `--all` also includes stale, retired and unsourced pages for review. Open the primary source for consequential decisions.
+- Before ingesting a revised document, run `neumann search --source "https://example.org/runbook" --all` to find pages citing that exact resource. Compare their claims and revisions, then update the relevant drafts. URL changes require a live check by the agent.
+
+Search needs Python with SQLite FTS5. Each query checks wiki file hashes and refreshes changed entries locally. The disposable cache contains wiki text and stays in the vault's Git directory. Vaults without a local Git directory use memory. Keep work caches on approved storage. Only published wiki pages are indexed. Drafts, task notes, learner records and raw files stay out. Use `neumann reindex` to rebuild. Search makes no network or model calls.
+
 ## From engineering tasks to study suggestions
 
 Link relevant topics in task notes with `[[checkout]]`. Under **Open questions** or **Learning gaps**, use one bullet per question and mark resolved items with `- [x]`. For example, a task investigating duplicate orders might ask when `[[retry-policy]]` permits another attempt.
@@ -89,7 +122,7 @@ By default, grading checks phrases with word boundaries and rejects simple direc
   expect: ["60 seconds|1 minute"]
 ```
 
-Scores accumulate in `evals/results.md`. Search (qmd) isn't needed until the index passes about 150 pages.
+Scores accumulate in `evals/results.md`. Record questions where the correct page exists but keyword and relationship search miss it. Use those cases to evaluate whether semantic search would improve retrieval.
 
 ## Development
 

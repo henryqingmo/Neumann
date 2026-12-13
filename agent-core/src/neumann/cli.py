@@ -12,6 +12,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from neumann.freshness import DependencyGraph, check_freshness
 from neumann.gaps import Gap, learning_gaps
 from neumann.lint import lint_vault
 from neumann.page import load_page
+from neumann.retrieval import EDGE_KINDS, rebuild_index, related_pages, search
 from neumann.skills import check_skill, default_skill_dirs, link_skills, promote_skill, skills_source
 from neumann.trust import derive_trust
 from neumann.vault import (
@@ -46,6 +48,13 @@ SCHEMA = Path(__file__).resolve().parents[2] / "schema" / "page-schema.md"
 Confirm = Callable[[str], "bool | None"]
 
 
+def _limit(value: str) -> int:
+    number = int(value)
+    if not 1 <= number <= 100:
+        raise argparse.ArgumentTypeError("expected 1 to 100")
+    return number
+
+
 def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> int:
     parser = argparse.ArgumentParser(prog="neumann", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -56,10 +65,26 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p = sub.add_parser("read", parents=[vault], help="print a wiki page after its trust and freshness")
     p.add_argument("page", help="page id (filename without .md)")
+    retrieval = argparse.ArgumentParser(parents=[vault], add_help=False)
+    retrieval.add_argument("--all", action="store_true", help="include stale, retired and unsourced pages")
+    retrieval.add_argument("--json", action="store_true", help="machine-readable results with paths")
+    p = sub.add_parser("search", parents=[retrieval], help="search published wiki text or a source pointer")
+    p.add_argument("query", nargs="?", help="literal search terms")
+    p.add_argument("--source", help="exact source resource, such as a document URL")
+    p.add_argument("--limit", type=_limit, default=8, help="maximum direct hits (default 8)")
+    p.add_argument("--related", type=_limit, default=0, metavar="N", help="append up to N one-hop neighbors")
+    p = sub.add_parser("related", parents=[retrieval], help="follow links and typed relationships in the wiki")
+    p.add_argument("page")
+    p.add_argument("--direction", choices=["in", "out", "both"], default="both")
+    p.add_argument("--relation", choices=sorted(EDGE_KINDS))
+    p.add_argument("--depth", type=int, choices=[1, 2, 3], default=1)
+    p.add_argument("--limit", type=_limit, default=20, help="maximum distinct neighbors (default 20)")
+    sub.add_parser("reindex", parents=[vault], help="rebuild the local wiki search index from Markdown")
     p = sub.add_parser("deps", parents=[vault], help="show prerequisites and all pages affected by a change")
     p.add_argument("page")
     p.add_argument("--json", action="store_true")
-    sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
+    p = sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
+    p.add_argument("--brief", action="store_true", help="only print the vault path and deployment")
     p = sub.add_parser("check", parents=[vault], help="validate drafts as they would be once promoted")
     p.add_argument("drafts", nargs="*", help="draft ids (default: all)")
     p = sub.add_parser("promote", parents=[vault], help="YOU approve a draft into wiki/ (asks at a terminal)")
@@ -152,6 +177,9 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     handler = {
         "lint": _lint,
         "read": _read,
+        "search": _retrieve,
+        "related": _retrieve,
+        "reindex": _retrieve,
         "status": _status,
         "deps": _deps,
         "check": _check,
@@ -222,6 +250,31 @@ def _read(args, root: Path, today: date, confirm) -> int:
     return 0
 
 
+def _retrieve(args, root: Path, today: date, confirm) -> int:
+    if args.command == "reindex":
+        print(f"{rebuild_index(root, today)} page(s) indexed")
+        return 0
+    if args.command == "search":
+        hits = search(root, today, args.query, source=args.source, limit=args.limit,
+                      related=args.related, include_all=args.all)
+    else:
+        hits = related_pages(root, today, args.page, direction=args.direction, relation=args.relation,
+                             depth=args.depth, limit=args.limit, include_all=args.all)
+    if args.json:
+        print(json.dumps([asdict(hit) for hit in hits], ensure_ascii=False))
+        return 0
+    if not hits:
+        print("No matching pages." if args.all else "No current, sourced matches. Try --all to inspect other pages.")
+    for hit in hits:
+        print(f"{hit.id} [{hit.type}, {hit.trust.value}] {hit.title}")
+        for edge in hit.path:
+            print(f"  {edge.source} --{edge.kind}--> {edge.target}")
+        print(f"  {hit.summary}")
+        if hit.snippet and hit.snippet not in (hit.id, hit.title, hit.summary):
+            print(f"  {hit.snippet}")
+    return 0
+
+
 def _deps(args, root: Path, today: date, confirm) -> int:
     graph = DependencyGraph(load_config(root), today)
     affected = graph.affected(args.page)
@@ -240,6 +293,8 @@ def _deps(args, root: Path, today: date, confirm) -> int:
 def _status(args, root: Path, today: date, confirm) -> int:
     config = load_config(root)
     print(f"vault: {root} ({config.deployment or 'deployment not set'})")
+    if args.brief:
+        return 0
     graph = DependencyGraph(config, today)
     rows = []
     for path in page_files(root):
