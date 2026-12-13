@@ -15,7 +15,7 @@ Run the helper relative to this skill's own directory. Pass the absolute vault p
 python3 "<skill-dir>/scripts/video.py" --vault "<vault>" -- "<URL or file>"
 ```
 
-- For public YouTube in a personal vault the helper uses Gemini when `NEUMANN_GEMINI_FREE_KEY` is set. Use only a dedicated unbilled project. Never supply credentials in the prompt or command arguments. For private or unlisted links use `--local` before `--`. Use a local file if the URL contains secrets.
+- Default to local extraction. For a personal YouTube link, add `--public` before `--` only when the user confirms it is public and permits Gemini. A link alone gives no visibility information. Use `NEUMANN_GEMINI_FREE_KEY` from a dedicated unbilled project. Never put keys in arguments. Local URL processing still uses yt-dlp. Use a file for private or signed media.
 - The helper automatically falls back to local media extraction. It needs FFmpeg and ffprobe, plus yt-dlp for links. Without captions it may download faster-whisper and the small model via uv. Report missing dependencies or inaccessible media. Don't switch to a paid service.
 - In a work vault use only approved tools, a local video file and a versioned source pointer. No Gemini or external downloads. The helper returns a temporary folder under the vault's Git directory. Remove only that run's temporary folder when finished, including on failure. Never copy work material to raw/.
 - Repeated requests reuse a personal snapshot. Use `--refresh` to reprocess a changed source, or `--local` to check original captions or frames even after Gemini succeeded.
@@ -27,11 +27,13 @@ Read the JSON result's `directory` and `metadata.json`. Preserve the actual prov
 - **Gemini** returns `analysis.json` with timestamped moments, concepts, prerequisites and study questions. It is a model interpretation of the original video. Use the canonical URL and time range for attribution. Label unconfirmed details as model-reported. Check consequential claims, code, numbers and exact quotes against the original before using them. Omit anything you cannot substantiate.
 - **Local** returns `timeline.json`. Read the listed transcript when present and inspect relevant frame images yourself. Each frame's `seconds` is the requested seek time. Distinguish original captions, automatic speech recognition and your visual observations. If unable to inspect images, disclose that and avoid visual claims. Identify key concepts, code, diagrams, prerequisites and useful practice questions.
 
-## Hand off to the Librarian
+## Import a lecture
 
-For a summary only, answer with timestamped takeaways and stop. For an import, follow `neumann-ingest` starting at its existing-coverage search. The helper has already handled source storage. Keep timestamps beside the claims they support.
+For a summary, answer with timestamped takeaways and stop. For an import, follow `neumann-ingest` step 4. Search by canonical YouTube URL, versioned work pointer or personal evidence path. Search by concept, inspect `neumann related <page> --all` and `neumann deps <page>`, and check pending drafts. Skip unchanged coverage. Read the actual engineering pages before connecting them.
 
-- Use `neumann cite "<canonical URL>" --id video` and the same URL for source searches. Put time offsets in body links, e.g. `[02:05](https://www.youtube.com/watch?v=VIDEO_ID&t=125s) …[^video]`. Never cite generated analysis as primary evidence.
-- When `needs_canonical_url` is true, use a stable public URL you can verify or cite the extracted personal files. Keep signed links and tokens out of drafts.
-- For a personal file cite the inspected `raw/videos/.../transcript.txt` or frame with `neumann cite`, using distinct IDs. For work cite the original HTTPS URL with revision or last-modified date only.
-- Write source and relevant concept drafts, run `neumann check`, and report the draft IDs. Leave promotion, verification and graded recall to the user.
+Synthesize a reviewed JSON plan using [the plan format](references/import.md). The current agent chooses the concepts, checks each claim and proposes questions. Never pass provider output directly as a plan. Use existing page IDs for updates, `links` for navigation and `depends_on` only for prerequisites whose changes could invalidate a claim. Include a procedure only when a matching successful task independently confirms the demonstration.
+
+1. Run `neumann video "<directory>" --vault "<vault>" --plan -` with the JSON on standard input. Read every previewed draft. Correct unsupported claims, duplicates and missing links. Keep work plans off disk.
+2. Repeat with the same reviewed plan and `--write`. This creates drafts only. Never overwrite another pending draft. On a conflict, show the user what is pending.
+3. Run `neumann check <id>` for ready pages. A dependent page waits for the user to approve its new prerequisite. Report this explicitly with the returned `review_order`. Run `neumann skills check <name>` for each proposed skill. Leave all promotion, verification, linking of skills and grading to the user.
+4. Offer one practice question at a time if the user wants to study. Follow `neumann-teach` or `neumann-quiz` for the learner's own answers.

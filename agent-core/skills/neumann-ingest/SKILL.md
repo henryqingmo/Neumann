@@ -9,7 +9,7 @@ description: Use when the user shares a document, URL, paper, notes, transcript 
 
 Neumann's wiki changes only with the user's approval. Ingesting means keeping the evidence, then writing **drafts** that cite it. You never write to `wiki/` and never promote.
 
-For a video link or video file, start with `neumann-video` and return at step 4 with its timestamped evidence. For an existing transcript, follow all steps here.
+For a video link or video file, start with `neumann-video` and use step 4 below for its coverage search. Use the reviewed `neumann video` plan to prepare the lecture drafts in steps 5–6. For an existing transcript, follow all steps here.
 
 ## Steps
 

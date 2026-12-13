@@ -89,6 +89,10 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
     p.add_argument("--brief", action="store_true", help="only print the vault path and deployment")
+    p = sub.add_parser("video", parents=[vault], help="preview or write reviewed lecture drafts")
+    p.add_argument("bundle", type=Path, help="snapshot directory returned by the video skill")
+    p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
+    p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
     p = sub.add_parser("check", parents=[vault], help="validate drafts as they would be once promoted")
     p.add_argument("drafts", nargs="*", help="draft ids (default: all)")
     p = sub.add_parser("promote", parents=[vault], help="YOU approve a draft into wiki/ (asks at a terminal)")
@@ -187,6 +191,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "embed": _retrieve,
         "status": _status,
         "deps": _deps,
+        "video": _video,
         "check": _check,
         "promote": _promote,
         "verify": _verify,
@@ -323,6 +328,20 @@ def _status(args, root: Path, today: date, confirm) -> int:
     print(f"{'trust':10} {'inferred':>8} {'signals':>7}  page")
     for trust, inferred, signals, page_id in sorted(rows):
         print(f"{trust:10} {inferred:>8} {signals:>7}  {page_id}")
+    return 0
+
+
+def _video(args, root: Path, today: date, confirm) -> int:
+    from neumann.video import import_video
+
+    try:
+        raw = sys.stdin.read() if args.plan == "-" else Path(args.plan).read_text(encoding="utf-8")
+        result = import_video(root, args.bundle, json.loads(raw), today, write=args.write)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise WorkflowError(f"cannot import video: {exc}") from exc
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise WorkflowError("invalid video plan or snapshot structure") from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 

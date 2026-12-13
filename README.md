@@ -86,10 +86,20 @@ before using a work vault or a remote provider.
 After `neumann skills link`, try “Watch this YouTube lecture and add it to my
 Neumann library. Cite the diagrams by timestamp.” The
 [video skill](agent-core/skills/neumann-video/SKILL.md) prepares the material,
-then the agent uses `neumann-ingest` to check existing coverage and write
-drafts for review. Asking for a summary alone leaves the draft inbox alone.
+then the agent searches for existing coverage and prepares a
+[lecture plan](agent-core/skills/neumann-video/references/import.md).
+`neumann video <snapshot> --plan <file>` previews a timestamped source page,
+concept updates, prerequisites, links to engineering pages and practice questions.
+Add `--write` to create the drafts. Review them in the returned `review_order`.
+Only you can promote them. Summary requests stop before drafting.
 
-For public YouTube links in a personal vault, set `NEUMANN_GEMINI_FREE_KEY`
+A demonstrated procedure can also become a skill draft after a completed
+engineering task records a matching validation. No skills are installed or
+learner grades recorded by the import.
+
+Extraction defaults to local. For a confirmed public YouTube link in a
+personal vault, explicitly allow Gemini with `--public` before `--` and
+set `NEUMANN_GEMINI_FREE_KEY`
 in the agent's environment to a key from a **dedicated, unbilled** Google
 AI Studio project. The skill can't check billing status. A key from a paid
 project can incur charges. It ignores general Google and Gemini key variables.
@@ -111,7 +121,7 @@ Optional personal settings in `neumann.toml` apply to the skill only.
 
 ```toml
 [video]
-strategy = "remote-first"  # "local" always skips Gemini
+strategy = "remote-first"  # requires --public, "local" always skips Gemini
 max_keyframes = 12         # 1 to 60
 language = "en"            # optional caption language for local extraction
 ```
@@ -125,8 +135,11 @@ python3 agent-core/skills/neumann-video/scripts/video.py --vault ~/my-vault -- .
 
 Personal snapshots live under `raw/videos/<id>/<timestamp>/`. The helper reuses
 matching snapshots after checking file hashes. Pass `--refresh` before `--` to
-keep a new snapshot or `--local` to inspect original evidence. Private and
-unlisted videos should use `--local` or a file. Work vaults only accept
+keep a new snapshot or `--local` to inspect original evidence. An unlisted
+YouTube link looks like a public one. Local extraction of a link still uses
+yt-dlp to download the video. Use a file for private or signed media.
+Other HTTPS URLs are omitted from the snapshot, since access tokens can occur
+in the path or query. Work vaults only accept
 approved local files with offline dependencies. The agent removes temporary
 media under `.git/neumann-video/` after review and cites a versioned work URL.
 If running the helper manually, remove the reported work directory after use.

@@ -17,6 +17,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - Any agent may run:
   - `neumann status --brief`, `search "<terms>" [--related 3]`, `search --source "<resource>" --all`, `related <page> [--direction in|out|both] [--relation calls]`, `reindex`. Search and related support `--json`.
   - When the user has configured an approved provider for this vault, `neumann embed` and `neumann search "<terms>" --hybrid` delegate embedding to the query skill. See `docs/semantic-search.md`.
+  - `neumann video <snapshot> --plan <file|-> [--write]` previews or creates lecture drafts. The video skill prepares evidence and the agent supplies reviewed notes.
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
   - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;

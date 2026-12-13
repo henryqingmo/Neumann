@@ -53,25 +53,34 @@ def save(path, data):
 
 def cached(folder, local_only, options):
     """Only complete, unchanged bundles count. Never repair a raw source in place."""
-    for entry in sorted(folder.glob("*/metadata.json"), reverse=True):
-        if entry.resolve() != entry:
+    for snapshot in sorted(folder.glob("*"), reverse=True):
+        if not re.fullmatch(r"\d{8}T\d{12}Z", snapshot.name):
             continue
+        entry = snapshot / "metadata.json"
+        # A damaged refresh must never silently roll back to earlier evidence.
+        if entry.resolve() != entry:
+            return None
         try:
             meta = json.loads(entry.read_text(encoding="utf-8"))
-            if meta["format"] != 1 or meta["id"] != folder.name:
-                continue
+            if meta["format"] != 2 or meta["id"] != folder.name:
+                return None
+            if folder.name.startswith("url-") and (meta["source"] is not None or not meta["needs_canonical_url"]):
+                return None
             if meta["provider"] == "gemini":
-                if local_only or "analysis.json" not in meta["files"]:
+                if local_only:
                     continue
+                required = "analysis.json"
             elif meta["provider"] == "local":
-                if meta["options"] != options or "timeline.json" not in meta["files"]:
+                if meta["options"] != options:
                     continue
+                required = "timeline.json"
             else:
-                continue
-            if meta["files"] == checksums(entry.parent):
-                return entry.parent, meta
+                return None
+            if required in meta["files"] and meta["files"] == checksums(snapshot):
+                return snapshot, meta
+            return None
         except (OSError, ValueError, KeyError, TypeError):
-            continue
+            return None
     return None
 
 
@@ -81,7 +90,7 @@ def checksums(folder):
             if p.name != "metadata.json" and p.is_file() and p.resolve() == p}
 
 
-def prepare(vault, value, *, local=False, refresh=False):
+def prepare(vault, value, *, public=False, local=False, refresh=False):
     root = vault.resolve()
     config = tomllib.loads((root / "neumann.toml").read_text(encoding="utf-8"))
     deployment = config.get("deployment")
@@ -103,7 +112,10 @@ def prepare(vault, value, *, local=False, refresh=False):
     video_id, source = identify(value)
     if isinstance(source, Path):
         options["subtitles"] = [sha256(path) for path in local_media.sidecars(source, language)]
-    local_only = local or work or settings.get("strategy") == "local" or not video_id.startswith("youtube-")
+    if public and (local or work or not video_id.startswith("youtube-")):
+        raise ValueError("--public requires a personal YouTube link without --local")
+    # A URL alone cannot distinguish public and unlisted YouTube videos.
+    local_only = not public or settings.get("strategy") == "local"
     if work:
         if not isinstance(source, Path):
             raise ValueError("work vaults accept approved local files only")
@@ -123,10 +135,10 @@ def prepare(vault, value, *, local=False, refresh=False):
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     # Only the canonical YouTube query is known to be safe to keep. Other
-    # providers can put short-lived access tokens in their query strings.
+    # providers can put short-lived access tokens in their paths or queries.
     resource = source.name if isinstance(source, Path) else source
-    meta = {"format": 1, "id": video_id, "created": now.isoformat(), "source": resource}
-    if video_id.startswith("url-") and urlsplit(source).query:
+    meta = {"format": 2, "id": video_id, "created": now.isoformat(), "source": resource}
+    if video_id.startswith("url-"):
         meta.update(source=None, needs_canonical_url=True)
     key = os.environ.get("NEUMANN_GEMINI_FREE_KEY", "").strip()
     notes = None
@@ -164,11 +176,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="a single HTTPS video URL or local video file")
     parser.add_argument("--vault", type=Path, required=True, help="vault from neumann status --brief")
-    parser.add_argument("--local", action="store_true", help="skip Gemini and any Gemini cache entries")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--public", action="store_true", help="allow Gemini for this confirmed public YouTube video")
+    mode.add_argument("--local", action="store_true", help="skip Gemini and any Gemini cache entries")
     parser.add_argument("--refresh", action="store_true", help="create a new immutable snapshot")
     args = parser.parse_args()
     try:
-        result = prepare(args.vault, args.source, local=args.local, refresh=args.refresh)
+        result = prepare(args.vault, args.source, public=args.public, local=args.local, refresh=args.refresh)
     except (local_media.MediaError, OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"neumann-video: {error}\n")
     print(json.dumps(result, ensure_ascii=False))

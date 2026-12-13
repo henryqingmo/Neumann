@@ -62,7 +62,28 @@ def ffmpeg(path, *args, seek=None):
                "-protocol_whitelist", "file,pipe", *start, "-i", path, *args)
 
 
-def sidecars(media, language):
+# FFprobe usually reports ISO 639-2 while sidecars often use BCP 47.
+LANGUAGES = {"eng": "en", "chi": "zh", "zho": "zh", "spa": "es", "fra": "fr",
+             "fre": "fr", "jpn": "ja", "kor": "ko", "deu": "de", "ger": "de",
+             "por": "pt", "rus": "ru", "ita": "it", "ara": "ar", "hin": "hi"}
+
+
+def language_rank(tag, requested):
+    def normalize(code):
+        base, sep, region = code.lower().replace("_", "-").partition("-")
+        return LANGUAGES.get(base, base) + sep + region
+
+    tag, requested = normalize(tag), normalize(requested)
+    if not requested or tag == requested:
+        return 0
+    if tag in ("", "und"):
+        return 2
+    if tag.split("-")[0] == requested.split("-")[0]:
+        return 1
+    return None
+
+
+def ranked_sidecars(media, language):
     # A literal stem matters for names like "Lecture [1].mp4".
     pattern = re.compile(re.escape(media.stem) + r"(?:\.([\w-]+))?\.(?:srt|vtt)", re.I)
     matches = []
@@ -70,18 +91,25 @@ def sidecars(media, language):
         match = pattern.fullmatch(path.name)
         if not match or path.is_symlink() or not path.is_file():
             continue
-        tag = match[1] or ""
-        if not language or not tag or tag == language:
-            matches.append((tag != language, path))
-    return [path for _, path in sorted(matches)]
+        rank = language_rank(match[1] or "", language)
+        if rank is not None:
+            matches.append((rank, path))
+    return sorted(matches)
+
+
+def sidecars(media, language):
+    return [path for _, path in ranked_sidecars(media, language)]
 
 
 def captions(media, streams, language):
-    for path in sidecars(media, language):
-        yield path, "0:s:0", "sidecar"
+    candidates = [(rank, path, "0:s:0", "sidecar") for rank, path in ranked_sidecars(media, language)]
     for track in streams:
         if track["codec_type"] == "subtitle":
-            yield media, f"0:{track['index']}", "embedded"
+            rank = language_rank(track.get("tags", {}).get("language", ""), language)
+            if rank is not None:
+                candidates.append((rank, media, f"0:{track['index']}", "embedded"))
+    for _, path, stream, kind in sorted(candidates, key=lambda item: item[0]):
+        yield path, stream, kind
 
 
 def transcribe(media, scratch, offline):
@@ -109,24 +137,33 @@ def recognize(model_class, audio, offline):
 
 
 def frame_times(media, duration, limit):
-    # Cheap scene scores on a reduced stream. Prefer changes within each time
-    # window so one rapid sequence can't crowd out the rest of a lecture.
+    # Always sample the opening scene. Reserve a slot for each subsequent
+    # change when possible, then fill the longest uncovered intervals.
     filters = "fps=2,scale=240:-2,scdet=t=5:sc_pass=1,metadata=mode=print:file=-"
     scores = ffmpeg(media, "-an", "-vf", filters, "-f", "null", "-")
     scenes = [(float(t), float(score)) for score, t in re.findall(
         r"lavfi.scd.score=([\d.]+)\s+lavfi.scd.time=([\d.]+)", scores)]
-    count = min(limit, max(1, math.ceil(duration / 30), len(scenes) + 1))
-    width = duration / count
-    for i in range(count):
-        start, end = i * width, (i + 1) * width
-        candidates = [(score, t) for t, score in scenes if start <= t < end]
-        # Allow a slide transition to settle before reading the frame.
-        if candidates:
-            scene = max(candidates)[1]
-            t = scene + min(0.5, (end - scene) / 2)
-        else:
-            t = start + width / 2
-        yield round(t, 3)
+    scores_by_time = {t: score for t, score in scenes if 0 < t < duration}
+    cuts = [0.0, *sorted(scores_by_time), duration]
+    spans = list(zip(cuts, cuts[1:]))
+    if len(spans) > limit:
+        # Reserve the opening slot, then choose a strong cut per group.
+        selected = [spans[0]]
+        for i in range(limit - 1):
+            first = 1 + i * (len(spans) - 1) // (limit - 1)
+            last = 1 + (i + 1) * (len(spans) - 1) // (limit - 1)
+            selected.append(max(spans[first:last], key=lambda span: scores_by_time[span[0]]))
+        spans = selected
+    counts = [1] * len(spans)
+    for _ in range(min(limit, math.ceil(duration / 30)) - len(spans)):
+        longest = max(range(len(spans)), key=lambda i: (spans[i][1] - spans[i][0]) / counts[i])
+        counts[longest] += 1
+    for (start, end), count in zip(spans, counts):
+        width = (end - start) / count
+        for i in range(count):
+            # Allow each transition to settle. Sample long scenes throughout.
+            offset = min(0.5, width / 2) if i == 0 else (i + 0.5) * width
+            yield round(start + offset, 3)
 
 
 def extract(source, output, *, language, limit, offline):
@@ -134,7 +171,7 @@ def extract(source, output, *, language, limit, offline):
         scratch = Path(temp)
         media = source if isinstance(source, Path) else download(source, scratch, language)
         probe = json.loads(run("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-                               "-show_entries", "format=duration:stream=index,codec_type",
+                               "-show_entries", "format=duration:stream=index,codec_type:stream_tags=language",
                                "-of", "json", media))
         streams = probe.get("streams", [])
         duration = float(probe.get("format", {}).get("duration", 0))

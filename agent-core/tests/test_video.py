@@ -74,7 +74,7 @@ def local(video, monkeypatch):
 
 def test_gemini_one_canonical_url_only_then_cache_and_refresh(video, tmp_path, monkeypatch):
     requests = fake_gemini(video, monkeypatch, response(), response())
-    result = video.prepare(tmp_path, "https://youtu.be/abC123-xY_Z?t=60&si=tracking")
+    result = video.prepare(tmp_path, "https://youtu.be/abC123-xY_Z?t=60&si=tracking", public=True)
     bundle = Path(result["directory"])
     assert {p.name for p in bundle.iterdir()} == {"metadata.json", "analysis.json"}
     assert result["provider"] == "gemini" and result["source"] == URL and result["generated"]
@@ -88,9 +88,9 @@ def test_gemini_one_canonical_url_only_then_cache_and_refresh(video, tmp_path, m
     assert body["store"] is False
     assert body["response_format"]["mime_type"] == "application/json"
     assert "tracking" not in str(body) and "test-only" not in str(body)
-    assert video.prepare(tmp_path, URL)["cached"]
+    assert video.prepare(tmp_path, URL, public=True)["cached"]
     assert len(requests) == 1
-    new = video.prepare(tmp_path, URL, refresh=True)
+    new = video.prepare(tmp_path, URL, public=True, refresh=True)
     assert new["directory"] != str(bundle)
     assert len(requests) == 2 and (bundle / "analysis.json").exists()
     assert not (tmp_path / "wiki").exists()
@@ -106,7 +106,7 @@ def test_gemini_one_canonical_url_only_then_cache_and_refresh(video, tmp_path, m
 ])
 def test_bad_api_result_falls_back_once(video, local, tmp_path, monkeypatch, failure):
     requests = fake_gemini(video, monkeypatch, failure)
-    result = video.prepare(tmp_path, URL)
+    result = video.prepare(tmp_path, URL, public=True)
     assert len(requests) == len(local) == 1
     assert result["provider"] == "local" and result["fallback"]
     assert "analysis.json" not in result["files"]
@@ -114,16 +114,16 @@ def test_bad_api_result_falls_back_once(video, local, tmp_path, monkeypatch, fai
 
 def test_transient_failure_retried_once(video, local, tmp_path, monkeypatch):
     requests = fake_gemini(video, monkeypatch, TimeoutError(), response())
-    assert video.prepare(tmp_path, URL)["provider"] == "gemini"
+    assert video.prepare(tmp_path, URL, public=True)["provider"] == "gemini"
     assert len(requests) == 2 and not local
     requests = fake_gemini(video, monkeypatch, TimeoutError(), TimeoutError())
-    assert video.prepare(tmp_path, URL, refresh=True)["provider"] == "local"
+    assert video.prepare(tmp_path, URL, public=True, refresh=True)["provider"] == "local"
     assert len(requests) == 2 and len(local) == 1
 
 
 def test_local_override_bypasses_gemini_cache(video, local, tmp_path, monkeypatch):
     requests = fake_gemini(video, monkeypatch, response())
-    video.prepare(tmp_path, URL)
+    video.prepare(tmp_path, URL, public=True)
     assert video.prepare(tmp_path, URL, local=True)["provider"] == "local"
     assert len(requests) == 1 and len(local) == 1
 
@@ -133,7 +133,7 @@ def test_never_use_general_key_or_send_other_hosts(video, local, tmp_path, monke
     video.prepare(tmp_path, url)
     monkeypatch.delenv("NEUMANN_GEMINI_FREE_KEY")
     monkeypatch.setenv("GEMINI_API_KEY", "could-be-billed")
-    video.prepare(tmp_path, URL)
+    video.prepare(tmp_path, URL, public=True)
     assert [c[0] for c in local] == [url, URL]
 
 
@@ -219,6 +219,17 @@ def test_local_end_to_end(tmp_path, monkeypatch, capsys):
     resource = (bundle / data["transcript"]).relative_to(tmp_path).as_posix()
     assert main(["cite", resource, "--vault", str(tmp_path)]) == 0
     assert result["files"][data["transcript"]] in capsys.readouterr().out
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({
+        "id": "slides", "title": "Two slides", "summary": "Colour changes.", "by": "test",
+        "concepts": [{"id": "colour", "title": "Colour", "summary": "Red and blue.",
+                      "moments": [{"start": 0, "end": 0.9, "claim": "Red slide."},
+                                  {"start": 1, "end": 2, "claim": "Blue slide.", "evidence": second["file"]}]}],
+    }))
+    assert main(["video", str(bundle), "--vault", str(tmp_path), "--plan", str(plan), "--write"]) == 0
+    assert main(["check", "--vault", str(tmp_path)]) == 0
+    draft = (tmp_path / "drafts/colour.md").read_text()
+    assert resource in draft and second["file"] in draft and "00:00.900" in draft
 
 
 def test_local_caption_changes_invalidate_snapshot(video, local, tmp_path):
@@ -234,8 +245,9 @@ def test_local_caption_changes_invalidate_snapshot(video, local, tmp_path):
     assert len({r["directory"] for r in (first, second, third)}) == len(local) == 3
 
 
-def test_signed_link_not_saved(video, local, tmp_path):
-    value = "https://example.org/file.mp4?token=some-secret"
+@pytest.mark.parametrize("value", ["https://example.org/file.mp4?token=some-secret",
+                                   "https://example.org/some-secret/file.mp4"])
+def test_signed_link_not_saved(video, local, tmp_path, value):
     result = video.prepare(tmp_path, value)
     assert local[0][0] == value
     assert result["needs_canonical_url"] and "some-secret" not in str(result)
@@ -265,7 +277,7 @@ def test_quota_to_download_to_agent_material(video, tmp_path, monkeypatch):
         return ""
 
     monkeypatch.setattr(video.local_media, "run", run)
-    bundle = Path(video.prepare(tmp_path, URL)["directory"])
+    bundle = Path(video.prepare(tmp_path, URL, public=True)["directory"])
     assert len(requests) == commands.count("yt-dlp") == 1
     assert json.loads((bundle / "timeline.json").read_text())["caption_source"] == "sidecar"
     assert "你好" in (bundle / "transcript.txt").read_text()
@@ -342,3 +354,71 @@ def test_on_demand_whisper_only_for_audio_without_captions(video, tmp_path, monk
     assert timeline["caption_source"] == "faster-whisper"
     assert "Hello" in (bundle / timeline["transcript"]).read_text()
     assert not list(bundle.rglob("*.wav"))
+
+def test_unlisted_by_default_even_with_key_and_prior_analysis(video, local, tmp_path, monkeypatch):
+    requests = fake_gemini(video, monkeypatch, response())
+    video.prepare(tmp_path, URL, public=True)
+    result = video.prepare(tmp_path, URL)
+    assert result["provider"] == "local" and not result["cached"]
+    assert len(requests) == len(local) == 1
+    with pytest.raises(ValueError, match="personal YouTube"):
+        video.prepare(tmp_path, "https://example.org/media", public=True)
+
+
+@pytest.mark.parametrize("corrupt", ["timeline.json", "metadata.json"])
+def test_damaged_refresh_does_not_revive_old_snapshot(video, local, tmp_path, corrupt):
+    old = video.prepare(tmp_path, URL)
+    new = video.prepare(tmp_path, URL, refresh=True)
+    (Path(new["directory"]) / corrupt).unlink()
+    result = video.prepare(tmp_path, URL)
+    assert result["directory"] not in (new["directory"], old["directory"])
+    assert not result["cached"] and len(local) == 3
+
+
+def test_caption_priority_crosses_sidecar_and_embedded_tracks(video, tmp_path):
+    media = tmp_path / "screen.mp4"
+    sidecar = media.with_suffix(".srt")
+    sidecar.touch()
+    tracks = [{"index": i, "codec_type": "subtitle", "tags": {"language": tag}}
+              for i, tag in enumerate(["eng", "zho", "zh-CN"])]
+    assert list(video.local_media.captions(media, tracks, "zh-CN")) == [
+        (media, "0:2", "embedded"), (media, "0:1", "embedded"), (sidecar, "0:s:0", "sidecar"),
+    ]
+
+
+def test_sampling_respects_frame_budget_and_long_scenes(video, monkeypatch):
+    media = video.local_media
+    cuts = [3, 5, 10, 35, 48, 80]
+    monkeypatch.setattr(media, "ffmpeg", lambda *_: "".join(
+        f"lavfi.scd.score=12.0\nlavfi.scd.time={t}\n" for t in cuts
+    ))
+    assert list(media.frame_times("sample", 90, 1)) == [0.5]
+    samples = list(media.frame_times("sample", 90, 3))
+    assert len(samples) == 3 and samples[0] < 3 and samples[-1] >= 35
+    cuts.clear()
+    samples = list(media.frame_times("sample", 90, 4))
+    assert len(samples) == 3 and samples[-1] >= 60
+
+
+@pytest.mark.skipif(not all(map(shutil.which, ("ffmpeg", "ffprobe"))), reason="FFmpeg tools unavailable")
+def test_short_opening_slide_and_second_language_track(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import video
+
+    (tmp_path / "neumann.toml").write_text('deployment="personal"\n[video]\nlanguage="en"\n')
+    media = tmp_path / "lecture.mp4"
+    for lang in ("English", "Spanish"):
+        (tmp_path / f"{lang}.srt").write_text(f"1\n00:00:00,000 --> 00:00:02,000\n{lang}\n")
+    subprocess.run([
+        "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=192x108:r=4:d=10",
+        "-f", "lavfi", "-i", "color=black:s=192x108:r=4:d=80",
+        "-i", tmp_path / "Spanish.srt", "-i", tmp_path / "English.srt",
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[out]", "-map", "[out]", "-map", "2:s:0",
+        "-map", "3:s:0", "-metadata:s:s:0", "language=spa", "-metadata:s:s:1", "language=eng",
+        "-c:v", "mpeg4", "-c:s", "mov_text", media,
+    ], check=True)
+    bundle = Path(video.prepare(tmp_path, str(media))["directory"])
+    assert "English" in (bundle / "transcript.txt").read_text()
+    frames = json.loads((bundle / "timeline.json").read_text())["frames"]
+    assert frames[0]["seconds"] < 10 <= frames[1]["seconds"]
+    assert (bundle / frames[0]["file"]).read_bytes() != (bundle / frames[1]["file"]).read_bytes()
