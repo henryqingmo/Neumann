@@ -70,15 +70,38 @@ def _video_commands(sub, vault):
     p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
 
     common.add_argument("--json", action="store_true", help="machine-readable queue status")
-    p = commands.add_parser("add", parents=[common], help="queue videos and start background processing")
-    p.add_argument("sources", nargs="*", help="local files, YouTube or Bilibili links")
-    p.add_argument("--file", help="watchlist with one file, YouTube or Bilibili link per line")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--local", action="store_true", help="local extraction only (default)")
-    mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
-    p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
-    p.add_argument("--notes", action="store_true", help="generate one personal note with a single context")
-    p.add_argument("--mode", choices=("text", "multimodal", "gemini"), help="gemini also requires --public")
+    for name, help_text in (("add", "queue videos and start background processing"),
+                            ("inspect", "discover evidence and wait for an agent plan")):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("sources", nargs="*", help="local files, YouTube or Bilibili links")
+        p.add_argument("--file", help="watchlist with one source per line")
+        p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
+        p.add_argument("--notes", action="store_true", help="generate one personal note with a single context")
+        p.add_argument("--strategy", choices=("auto", "talk", "slides", "screencast", "whiteboard", "visual", "hybrid"))
+        p.add_argument("--planner", choices=("agent", "configured"))
+        p.add_argument("--understanding", choices=("agent", "configured"))
+        p.add_argument("--no-video", action="store_true", help="forbid video probes and video downloads")
+        p.add_argument("--resource", action="append", default=[], help="attach a local PDF or text resource")
+        p.add_argument("--allow-resources", action="store_true", help="allow discovered PDF and GitHub requests")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("--local", action="store_true", help="local extraction only (default)")
+        mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
+        p.add_argument("--mode", choices=("text", "multimodal", "gemini"), help="explicit fixed preparation mode")
+    for name, help_text in (
+        ("plan", "read discovery materials or submit an acquisition plan"),
+        ("probe", "request bounded samples or an attached document"),
+        ("evidence", "read the aligned evidence timeline"),
+        ("context", "read the complete context for an interactive agent"),
+        ("complete", "submit the agent's structured analysis for validation"),
+        ("slides", "show the extracted slide deck and timestamps"),
+        ("export", "locate the verified PDF deck"),
+    ):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("id", type=int)
+        if name in ("plan", "probe", "complete"):
+            p.add_argument("--submit", required=name != "plan", help="JSON file or - for standard input")
+        if name == "export":
+            p.add_argument("--format", choices=("pdf",), default="pdf")
     p = commands.add_parser("events", parents=[common], help="completion and failure notifications")
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--follow", action="store_true", help="stream new notifications until interrupted")
@@ -414,7 +437,8 @@ def _video(args, root: Path, today: date, confirm) -> int:
                     if not result:
                         print("No matching video evidence.")
                     for item in result:
-                        print(f"{item['title']}  {item['kind']}  {item['seconds']}s  {item['url'] or item['note']}")
+                        stamp = f"{item['seconds']}s" if item["seconds"] is not None else ""
+                        print(f"{item['title']}  {item['kind']}  {stamp}  {item['url'] or item['note']}")
                         print(f"  {item['text']}")
                     return 0
             print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -426,6 +450,14 @@ def _video(args, root: Path, today: date, confirm) -> int:
         name = "video_notes.py" if args.action == "ask" else "video_queue.py"
         script = skills_source() / "neumann-video" / "scripts" / name
         try:
+            if getattr(args, "submit", None):
+                try:
+                    raw = sys.stdin.read() if args.submit == "-" else Path(args.submit).read_text(encoding="utf-8")
+                    args.submit = json.loads(raw)
+                    if not isinstance(args.submit, dict) or not args.submit:
+                        raise ValueError
+                except (ValueError, OSError):
+                    raise WorkflowError("expected a non-empty JSON object for --submit") from None
             if args.action == "events" and args.follow:
                 return subprocess.run([sys.executable, str(script), str(root)],
                                       input=json.dumps(vars(args)), encoding="utf-8").returncode

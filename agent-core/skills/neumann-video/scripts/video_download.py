@@ -49,6 +49,7 @@ class Transfer:
     subtitles: list[tuple[int, Path]]
     duration: float | None
     title: str
+    metadata: dict | None = None
 
 
 # Only numbers from progress messages reach SQLite. Never persist stream URLs or stderr.
@@ -72,9 +73,11 @@ def parse_progress(line):
             "percent": min(100, round(100 * done / total, 1)) if total and done is not None else None}
 
 
-def transfer(url, folder, audio_only, progress):
+def transfer(url, folder, kind, progress):
     # Format ID keeps different representations from appending to the same .part file.
-    fmt = "ba/b" if audio_only else "bv*[height<=720]+ba/b[height<=720]/b/bv"
+    fmt = {"audio": "ba", "prefer_audio": "ba/b",
+           "visual": "bv[height<=1080]/b[height<=1080]/bv/b",
+           "media": "bv*[height<=720]+ba/b[height<=720]/b/bv"}[kind]
     args = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
             "--continue", "--part", "--no-simulate", "--abort-on-unavailable-fragments",
             "--retries", "2", "--fragment-retries", "2", "--socket-timeout", "30",
@@ -105,7 +108,8 @@ def transfer(url, folder, audio_only, progress):
                     proc.kill()
     if (proc.returncode or not path or path.parent != folder or path.is_symlink()
             or not path.is_file() or not path.stat().st_size or not path.name.startswith("media.")):
-        raise DownloadError("yt-dlp transfer failed. Check access and retry to resume.")
+        detail = f"exit {proc.returncode}" if proc.returncode else "invalid or missing output"
+        raise DownloadError(f"yt-dlp transfer failed ({detail}). Check access and retry to resume.")
     return path
 
 
@@ -130,6 +134,9 @@ def fetch(folder, source, mode, language, progress):
                 "--sub-langs", language or ("zh-Hans,zh,ai-zh,en" if "bilibili.com/" in source else "en.*,zh.*"),
                 "--convert-subs", "srt", "--print", "%(duration)s", "--print", "%(title)j",
                 "-o", str(folder / "video.%(ext)s"), "--", source]
+        if mode == "discover":
+            args[args.index("-o"):args.index("-o")] = [
+                "--print", "%(description)j", "--print", "%(chapters)j", "--print", "%(thumbnail)j"]
         meta = {"duration": None, "title": ""}
         try:
             result = local_media.run(*args, timeout=180).splitlines()
@@ -137,6 +144,9 @@ def fetch(folder, source, mode, language, progress):
             title = json.loads(result[1])
             if math.isfinite(duration) and duration > 0 and isinstance(title, str):
                 meta = {"duration": duration, "title": title[:500]}
+                if mode == "discover" and len(result) >= 5:
+                    import resources
+                    meta.update(resources.metadata(*[json.loads(v) if v != "NA" else None for v in result[2:5]]))
                 save(info, meta)
         except (local_media.CommandFailed, ValueError, IndexError):
             pass  # Captions may fail independently of audio.
@@ -148,11 +158,24 @@ def fetch(folder, source, mode, language, progress):
         except local_media.CommandFailed:
             continue
         if text.strip():
+            if mode == "discover":
+                from neumann.video_evidence import cues
+                if not any(a < b and line.strip() for a, b, line in cues(text)):
+                    continue
             usable.append((rank, path))
-    result = Transfer(None, usable, meta["duration"], meta["title"])
+    result = Transfer(None, usable, meta["duration"], meta["title"], meta)
+    if mode == "discover":
+        return result
     if mode == "text" and usable and result.duration:
         return result
 
+    return acquire(folder, source, result, "prefer_audio" if mode == "text" else "media", progress)
+
+
+def acquire(folder, source, result, kind, progress):
+    if folder.resolve() != folder or any(p.is_symlink() for p in folder.rglob("*")):
+        raise ValueError("unsafe video download directory")
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = folder / "complete.json"
     if manifest.is_file():
         recorded = json.loads(manifest.read_text())
@@ -166,9 +189,9 @@ def fetch(folder, source, mode, language, progress):
         if path.is_file():
             path.unlink()
     progress("downloading")
-    result.media = transfer(source, folder, mode == "text", progress)
+    result.media = transfer(source, folder, kind, progress)
     try:
-        local_media.probe(result.media, audio_ok=mode == "text")
+        local_media.probe(result.media, audio_ok=kind in ("prefer_audio", "audio"))
     except local_media.MediaError:
         result.media.unlink(missing_ok=True)
         raise DownloadError("downloaded media could not be verified") from None
