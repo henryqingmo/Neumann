@@ -1,6 +1,8 @@
 """Collect one video's study material. The calling agent reviews it and writes drafts."""
 
 import argparse
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -43,14 +45,17 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def identify(value):
-    """Return a safe folder key and the source used for extraction and citation."""
+def normalize(value, *, base=None):
+    """Resolve a source without reading large files on the enqueue path."""
     url = urlsplit(value)
     if not url.scheme or Path(value).is_absolute():
-        path = Path(value).expanduser().resolve(strict=True)
+        path = Path(value).expanduser()
+        if base is not None:
+            path = base / path
+        path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError("expected a video file")
-        return f"file-{sha256(path)}", path
+        return None, path
     if url.scheme != "https" or not url.hostname or url.username is not None or url.port is not None:
         raise ValueError("use an HTTPS video URL without credentials or a local file")
     if url.hostname in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
@@ -67,6 +72,12 @@ def identify(value):
         return f"youtube-{video_id}", f"https://www.youtube.com/watch?v={video_id}"
     source = url._replace(fragment="").geturl()
     return "url-" + hashlib.sha256(source.encode()).hexdigest(), source
+
+
+def identify(value):
+    """Return a safe folder key and the source used for extraction and citation."""
+    key, source = normalize(value)
+    return key or f"file-{sha256(source)}", source
 
 
 def save(path, data):
@@ -112,8 +123,7 @@ def checksums(folder):
             if p.name != "metadata.json" and p.is_file() and p.resolve() == p}
 
 
-def prepare(vault, value, *, public=False, local=False, refresh=False):
-    root = vault.resolve()
+def settings_for(root):
     config = tomllib.loads((root / "neumann.toml").read_text(encoding="utf-8"))
     deployment = config.get("deployment")
     if deployment not in ("personal", "work"):
@@ -129,15 +139,37 @@ def prepare(vault, value, *, public=False, local=False, refresh=False):
         raise ValueError("video.max_keyframes must be between 1 and 60")
     if not isinstance(language, str) or not re.fullmatch(r"[a-zA-Z0-9-]*", language):
         raise ValueError("video.language must be a subtitle language code")
-    options = {"language": language, "limit": limit}
+    return deployment, settings.get("strategy", "remote-first"), {"language": language, "limit": limit}
+
+
+class LocalFallback(Exception):
+    """A queued remote attempt must hand this job to the local worker."""
+
+
+@dataclass(frozen=True)
+class QueueRun:
+    deployment: str
+    workspace: Path
+    progress: Callable[[str], None]
+    fallback: str | None
+
+
+def prepare(vault, value, *, public=False, local=False, refresh=False, queued=None):
+    root = vault.resolve()
+    deployment, strategy, options = settings_for(root)
+    if queued and deployment != queued.deployment:
+        raise ValueError("vault deployment changed since enqueue")
+    progress = queued.progress if queued else None
     work = deployment == "work"
     video_id, source = identify(value)
     if isinstance(source, Path):
-        options["subtitles"] = [sha256(path) for path in local_media.sidecars(source, language)]
+        options["subtitles"] = [sha256(path) for path in local_media.sidecars(source, options["language"])]
     if public and (local or work or not video_id.startswith("youtube-")):
         raise ValueError("--public requires a personal YouTube link without --local")
     # A URL alone cannot distinguish public and unlisted YouTube videos.
-    local_only = not public or settings.get("strategy") == "local"
+    local_only = not public or strategy == "local"
+    if queued and public and local_only:
+        raise LocalFallback("local extraction required by current settings")
     if work:
         if not isinstance(source, Path):
             raise ValueError("work vaults accept approved local files only")
@@ -160,6 +192,8 @@ def prepare(vault, value, *, public=False, local=False, refresh=False):
     # providers can put short-lived access tokens in their paths or queries.
     resource = source.name if isinstance(source, Path) else source
     meta = {"format": 2, "id": video_id, "created": now.isoformat(), "source": resource}
+    if queued and queued.fallback:
+        meta["fallback"] = queued.fallback
     if video_id.startswith("url-"):
         meta.update(source=None, needs_canonical_url=True)
     notes = None
@@ -167,24 +201,29 @@ def prepare(vault, value, *, public=False, local=False, refresh=False):
         key = gemini_key()
         if key:
             try:
+                if progress:
+                    progress("analyzing")
                 notes = gemini_video.analyze(source, key)
             except gemini_video.Unavailable as error:
                 meta["fallback"] = str(error)
         else:
             meta["fallback"] = "NEUMANN_GEMINI_FREE_KEY is unset"
         if "fallback" in meta:
+            if queued:
+                raise LocalFallback(meta["fallback"])
             print(f"{meta['fallback']}. Using local extraction.", file=sys.stderr)
 
     # Keep scratch video/audio outside the published bundle. Publish all files in
     # one rename after successful extraction, even when refreshing an old video.
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".building-") as staging:
+    with tempfile.TemporaryDirectory(dir=queued.workspace if queued else folder, prefix=".building-") as staging:
         bundle = Path(staging) / "bundle"
         bundle.mkdir(mode=0o700)
         if notes is not None:
             meta.update(provider="gemini", model=gemini_video.MODEL, generated=True)
             save(bundle / "analysis.json", notes)
         else:
-            timeline = local_media.extract(source, bundle, language=language, limit=limit, offline=work)
+            timeline = local_media.extract(source, bundle, language=options["language"], limit=options["limit"],
+                                           offline=work, progress=progress)
             meta.update(provider="local", options=options)
             save(bundle / "timeline.json", timeline)
         meta["files"] = checksums(bundle)

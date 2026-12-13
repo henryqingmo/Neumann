@@ -177,10 +177,14 @@ def frame_times(media, duration, limit):
             yield round(start + offset, 3)
 
 
-def extract(source, output, *, language, limit, offline):
+def extract(source, output, *, language, limit, offline, progress=None):
     with TemporaryDirectory(dir=output) as temp:
         scratch = Path(temp)
+        if progress and not isinstance(source, Path):
+            progress("downloading")
         media = source if isinstance(source, Path) else download(source, scratch, language)
+        if progress:
+            progress("captions")
         probe = json.loads(run("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
                                "-show_entries", "format=duration:stream=index,codec_type:stream_tags=language",
                                "-of", "json", media))
@@ -198,11 +202,15 @@ def extract(source, output, *, language, limit, offline):
                 origin = kind
                 break
         if not transcript.strip() and any(s["codec_type"] == "audio" for s in streams):
+            if progress:
+                progress("transcribing")
             transcript = transcribe(media, scratch, offline)
             origin = "faster-whisper"
         if transcript.strip():
             (output / "transcript.txt").write_text(transcript, encoding="utf-8")
 
+        if progress:
+            progress("frames")
         frames = []
         (output / "frames").mkdir()
         for i, seconds in enumerate(frame_times(media, duration, limit)):
