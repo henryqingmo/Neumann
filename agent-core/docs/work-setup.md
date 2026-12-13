@@ -35,13 +35,14 @@ Until you have answers, keep using only the tools your team already uses.
 6. **Point your agent tool at the company router.**
    - **Codex CLI:** add a model provider for the router in `~/.codex/config.toml`, using the base URL and key variable from the router's internal docs. Then set `model` to a router model, such as `gpt-6.2-sol`. The provider keys differ between Codex versions, so check `codex --help` and the Codex docs for the exact names.
    - **An internal harness:** it needs to read the global instructions file (`AGENTS.md`). If it also loads Agent Skills from `~/.agents/skills`, everything works as at home. If it doesn't, the global block tells the agent to read `~/.agents/skills/<name>/SKILL.md` itself.
+   - **Hermes** can use an isolated work profile. Follow the [Hermes setup and handoff test](hermes-trial.md) before enabling background jobs.
    - **Personal accounts:** never point any tool at your personal Claude or OpenAI account while working on internal code.
 7. **Register your team's repositories** in the work vault's `neumann.toml`, so `repo://` citations and freshness checks work:
    ```toml
    [repos]
    live-giveaway = "/Users/<you>/code/live-giveaway"
    ```
-8. **Check everything** with `neumann doctor`. Every line should say `ok`.
+8. **Check everything** with `neumann doctor`. For standard linked installations every line should say `ok`. Separately verify any manually configured profile and external skill directories.
 9. **Start the eval set.** As you learn your team's systems, add known-answer questions to `evals/questions.yaml` in the work vault. Run them every few weeks (see the README).
 
 ## What's different in a work vault
@@ -56,3 +57,8 @@ Until you have answers, keep using only the tools your team already uses.
 ## When the internship ends
 
 The work vault stays with the company, or is deleted as your manager directs. What you keep is this repository, your personal vault and your study habits. The rules above are designed so that leaving the work vault behind costs you nothing else.
+
+
+For multiple Engineers, use [shared experience](experience.md). Each worker
+owns one active task at a time per assignment. Keep one Librarian for shared
+drafts. Workflow effort fields are disabled by default in work vaults.

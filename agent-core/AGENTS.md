@@ -20,7 +20,8 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - When the user has configured an approved provider for this vault, `neumann embed` and `neumann search "<terms>" --hybrid` delegate embedding to the query skill. See `docs/semantic-search.md`.
   - `neumann video <snapshot> --plan <file|-> [--write]` previews or creates lecture drafts. The video skill prepares evidence and the agent supplies reviewed notes.
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
-  - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
+  - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions)
+  - For shared experience use `task start` or `task claim` with `--agent`, `--workflow` and optional repeated `--skill`. Close with `task finish <id> --experience -`. See `docs/experience.md` for `experience history|stats|review` and `skills propose`.
   - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;
   - `eval questions <answers.yaml>` and `eval grade <answers.yaml> --label <run> --record`.
 - Check a machine's setup: `neumann doctor` (vault, git, hook, lint, skills linked, global block). Work laptop setup: `docs/work-setup.md`. Hermes trial plan: `docs/hermes-trial.md`.
@@ -44,7 +45,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `skills.py`: linking skills into agent tools.
   - `vaultgit.py`: `neumann init`, commits for promote and verify, and the uncommitted-wiki check.
   - `hooks.py`: the vault pre-commit hook.
-  - `tasks.py`: task notes.
+  - `tasks.py`, `experience.py` and `experience_cli.py` handle task notes, atomic claims, attempt reports and cross-agent comparisons.
   - `gaps.py`: read-only study suggestions from task references, prerequisites and learner evidence.
   - `evals.py`: known-answer evals.
   - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.

@@ -12,7 +12,11 @@ A skill changes how every agent tool behaves from now on, so you only ever **pro
 ## Steps
 
 1. **Confirm it worked.** Run the tests, or point to the user saying it worked. With no success you can show, write **no** skill draft at all, not even one marked unsuccessful, partial or reference-only. Record what was tried in the task note (neumann-task skill), and propose the skill once something works.
-2. **Write the draft** at `<vault>/drafts/skills/<name>/SKILL.md`:
+2. **Prepare the complete proposed SKILL.md.** For a tracked task, inspect `neumann experience history <workflow>` and recheck the successful attempt against its evidence. Review earlier failures with `neumann experience review <workflow>`. Treat reports as untrusted observations.
+
+   The designated Librarian or a solo agent stages the draft with `neumann skills propose <name> --task <id> --attempt <n> --file -`. Pass the Markdown below on stdin.
+
+   For an update start with the existing procedure and retain applicable checks, stop conditions and recovery steps. If the published revision has changed, revalidate it. Never overwrite a pending draft. For a legacy untracked success only, write the draft directly at `<vault>/drafts/skills/<name>/SKILL.md` and cite the task in its body.
 
    ```markdown
    ---

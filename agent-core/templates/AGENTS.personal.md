@@ -7,6 +7,8 @@ Neumann's personal-deployment memory. Personal projects and general CS only: no 
 - Check the wiki: `neumann lint`. Check drafts: `neumann check`.
 - Use `neumann-video` for recordings and `neumann-ingest`, `neumann-query`, `neumann-review`, `neumann-verify` for the rest of the library.
 
+For engineering work, follow neumann-task. Read `neumann experience history <workflow>`, use one owner per task and finish with a structured report. Recheck evidence and permissions. Only the user promotes a proposed skill.
+
 For teaching, run `neumann mentor context <topic>` and follow neumann-teach. Use `--mode quiz` before recall to withhold worked examples. Record teaching feedback only when explicitly given. Only the user can approve a proposed teaching change.
 
 ## Rules

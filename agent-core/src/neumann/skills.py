@@ -70,6 +70,8 @@ def check_skill(folder: Path) -> list[str]:
         fm = yaml.safe_load(match.group(1)) or {}
     except yaml.YAMLError as exc:
         return [f"frontmatter is not valid YAML: {exc}"]
+    if not isinstance(fm, dict) or not all(isinstance(key, str) for key in fm):
+        return ["skill frontmatter must be a mapping with text keys"]
     problems = []
     name, description = fm.get("name"), fm.get("description")
     if name != folder.name:

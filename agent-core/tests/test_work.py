@@ -111,3 +111,26 @@ def test_doctor_flags_outdated_instructions_until_reinstalled(tmp_path):
     assert not current()
     install_instructions([target])
     assert "deployments" in target.read_text() and current()
+
+
+def test_check_explicit_profile_without_global_links(tmp_path, monkeypatch, capsys):
+    from neumann.skills import skills_source
+
+    vault = init_vault(tmp_path / "vault", "work", TODAY)
+    profile = tmp_path / "operator"
+    profile.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: profile)
+    instructions = profile / "SOUL.md"
+    install_instructions([instructions])
+    args = ["doctor", "--vault", str(vault), "--instructions-file", str(instructions),
+            "--external-dir", str(skills_source()), "--external-dir", str(vault / "skills")]
+    assert main(args) == 0
+    assert "external skills" in capsys.readouterr().out
+    assert main(args[:-2]) == 1
+    assert main(args + ["--external-dir", str(vault / "drafts")]) == 1
+    conflict = vault / "skills" / "neumann-task"
+    conflict.mkdir()
+    (conflict / "SKILL.md").write_text("conflicting procedure")
+    assert main(args) == 1
+    assert "duplicate skill names" in capsys.readouterr().out
+    assert list(profile.iterdir()) == [instructions]
