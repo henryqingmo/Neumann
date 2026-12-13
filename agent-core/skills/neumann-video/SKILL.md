@@ -15,10 +15,10 @@ Run the helper relative to this skill's own directory. Pass the absolute vault p
 python3 "<skill-dir>/scripts/video.py" --vault "<vault>" -- "<URL or file>"
 ```
 
-- Default to local extraction. For a personal YouTube link, add `--public` before `--` only when the user confirms it is public and permits Gemini. A link alone gives no visibility information. Use `NEUMANN_GEMINI_FREE_KEY` from a dedicated unbilled project. Never put keys in arguments. Local URL processing still uses yt-dlp. Use a file for private or signed media.
+- Default to local extraction. For a personal YouTube link, add `--public` before `--` only when the user confirms it is public and permits Gemini. A link alone gives no visibility information. Use only a dedicated unbilled project. The helper checks `NEUMANN_GEMINI_FREE_KEY` in the environment, then in the linked agent-core checkout's git-ignored `.env`. Never display the key or supply it in the prompt or command arguments. Local URL processing still uses yt-dlp. Use a file for private or signed media.
 - The helper automatically falls back to local media extraction. It needs FFmpeg and ffprobe, plus yt-dlp for links. Without captions it may download faster-whisper and the small model via uv. Report missing dependencies or inaccessible media. Don't switch to a paid service.
 - In a work vault use only approved tools, a local video file and a versioned source pointer. No Gemini or external downloads. The helper returns a temporary folder under the vault's Git directory. Remove only that run's temporary folder when finished, including on failure. Never copy work material to raw/.
-- Repeated requests reuse a personal snapshot. Use `--refresh` to reprocess a changed source, or `--local` to check original captions or frames even after Gemini succeeded.
+- Repeated requests reuse a personal snapshot. Use `--refresh` to reprocess a changed source or regenerate notes with a revised prompt. Use `--local` to check original captions or frames even after Gemini succeeded.
 
 ## Read the returned directory
 
@@ -28,6 +28,9 @@ Read the JSON result's `directory` and `metadata.json`. Preserve the actual prov
 - **Local** returns `timeline.json`. Read the listed transcript when present and inspect relevant frame images yourself. Each frame's `seconds` is the requested seek time. Distinguish original captions, automatic speech recognition and your visual observations. If unable to inspect images, disclose that and avoid visual claims. Identify key concepts, code, diagrams, prerequisites and useful practice questions.
 
 ## Import a lecture
+
+Lead each summary with the speaker's answer to the main question and the strongest reason they give. Preserve disagreements and caveats. If the evidence only identifies a topic, say what is still unclear.
+When the notes conflict about who made a claim, describe the competing arguments without naming speakers and disclose the uncertainty. If a timestamp spans most of the video or falls outside its known duration, omit it as a locator for a specific claim and flag the gap.
 
 For a summary, answer with timestamped takeaways and stop. For an import, follow `neumann-ingest` step 4. Search by canonical YouTube URL, versioned work pointer or personal evidence path. Search by concept, inspect `neumann related <page> --all` and `neumann deps <page>`, and check pending drafts. Skip unchanged coverage. Read the actual engineering pages before connecting them.
 

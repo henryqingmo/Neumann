@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,8 +18,10 @@ SKILL = skills_source() / "neumann-video"
 SCRIPTS = SKILL / "scripts"
 URL = "https://www.youtube.com/watch?v=abC123-xY_Z"
 NOTES = {
-    "summary": "Two algorithms for a queue.",
-    "moments": [{"start": 10, "end": 20, "claim": "The queue is FIFO.", "visual": "A queue."}],
+    "conclusion": "A queue serves items in arrival order.",
+    "reasoning": "New items join the back and leave from the front.",
+    "qualification": "",
+    "moments": [{"start": "00:10", "end": "00:20", "claim": "The queue is FIFO.", "visual": "A queue."}],
     "concepts": ["FIFO"], "prerequisites": [], "questions": ["Which element comes out first?"],
 }
 
@@ -28,6 +31,8 @@ def video(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import video
 
+    # Keep tests independent of the developer's actual .env, even with the variable unset.
+    monkeypatch.setattr(video, "REPO_ENV", tmp_path / "checkout" / ".env")
     monkeypatch.setenv("NEUMANN_GEMINI_FREE_KEY", "test-only")
     (tmp_path / "neumann.toml").write_text('deployment = "personal"\n')
     # Guard even negative tests against contacting a provider or downloading models.
@@ -78,13 +83,19 @@ def test_gemini_one_canonical_url_only_then_cache_and_refresh(video, tmp_path, m
     bundle = Path(result["directory"])
     assert {p.name for p in bundle.iterdir()} == {"metadata.json", "analysis.json"}
     assert result["provider"] == "gemini" and result["source"] == URL and result["generated"]
-    assert json.loads((bundle / "analysis.json").read_text()) == NOTES
+    saved = json.loads((bundle / "analysis.json").read_text())
+    assert saved["summary"] == "A queue serves items in arrival order. New items join the back and leave from the front."
+    assert saved["moments"] == [{**NOTES["moments"][0], "start": 10, "end": 20}]
+    assert set(saved) == {"summary", "moments", "concepts", "prerequisites", "questions"}
     assert "test-only" not in (bundle / "metadata.json").read_text()
     req = requests[0]
     assert req.full_url.startswith("https://generativelanguage.googleapis.com/")
     assert req.get_header("X-goog-api-key") == "test-only"
     body = json.loads(req.data)
-    assert body["input"][0] == {"type": "video", "uri": URL}
+    assert body["input"] == [
+        {"type": "video", "uri": URL},
+        {"type": "text", "text": video.gemini_video.PROMPT},
+    ]
     assert body["store"] is False
     assert body["response_format"]["mime_type"] == "application/json"
     assert "tracking" not in str(body) and "test-only" not in str(body)
@@ -96,13 +107,26 @@ def test_gemini_one_canonical_url_only_then_cache_and_refresh(video, tmp_path, m
     assert not (tmp_path / "wiki").exists()
 
 
+def test_video_clock_saved_as_elapsed_seconds(video, tmp_path, monkeypatch):
+    moment = {**NOTES["moments"][0], "start": "12:34", "end": "92:05"}
+    caveat = "Priority queues use a different rule."
+    fake_gemini(video, monkeypatch, response({**NOTES, "qualification": caveat, "moments": [moment]}))
+    bundle = Path(video.prepare(tmp_path, URL, public=True)["directory"])
+    saved = json.loads((bundle / "analysis.json").read_text())
+    assert saved["moments"] == [{**moment, "start": 754, "end": 5525}]
+    assert saved["summary"].endswith(caveat)
+
+
 @pytest.mark.parametrize("failure", [
     HTTPError(URL, 429, "quota", {}, None),
     HTTPError(URL, 403, "key", {}, None),
     BytesIO(b'{"status":"failed"}'),
     BytesIO(b'not JSON'),
+    response({**NOTES, "conclusion": ""}),
+    response({**NOTES, "reasoning": " "}),
     response({**NOTES, "moments": []}),
-    response({**NOTES, "moments": [{**NOTES["moments"][0], "start": 21}]}),
+    response({**NOTES, "moments": [{**NOTES["moments"][0], "end": "02:60"}]}),
+    response({**NOTES, "moments": [{**NOTES["moments"][0], "start": "00:21"}]}),
 ])
 def test_bad_api_result_falls_back_once(video, local, tmp_path, monkeypatch, failure):
     requests = fake_gemini(video, monkeypatch, failure)
@@ -128,11 +152,43 @@ def test_local_override_bypasses_gemini_cache(video, local, tmp_path, monkeypatc
     assert len(requests) == 1 and len(local) == 1
 
 
+def test_repo_key_from_another_directory(video, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEUMANN_GEMINI_FREE_KEY")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("NEUMANN_GEMINI_FREE_KEY=wrong-vault\n")
+    video.REPO_ENV.parent.mkdir()
+    video.REPO_ENV.write_text(
+        "GEMINI_API_KEY=ignored\nexport NEUMANN_GEMINI_FREE_KEY = 'repo-key' # personal\n"
+    )
+    requests = fake_gemini(video, monkeypatch, response(), response())
+    result = video.prepare(tmp_path, URL, public=True)
+    assert requests[0].get_header("X-goog-api-key") == "repo-key"
+    assert "NEUMANN_GEMINI_FREE_KEY" not in os.environ
+    assert "repo-key" not in str(result)
+    monkeypatch.setenv("NEUMANN_GEMINI_FREE_KEY", "override")
+    video.prepare(tmp_path, URL, public=True, refresh=True)
+    assert requests[1].get_header("X-goog-api-key") == "override"
+
+
+def test_local_and_work_skip_key_lookup(video, local, tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "gemini_key", lambda: pytest.fail("unexpected key lookup"))
+    video.prepare(tmp_path, URL)
+    video.prepare(tmp_path, URL, local=True, refresh=True)
+    (tmp_path / "neumann.toml").write_text('deployment = "work"\n')
+    (tmp_path / ".git").mkdir()
+    media = tmp_path / "lecture.mp4"
+    media.write_bytes(b"video")
+    video.prepare(tmp_path, str(media))
+    assert len(local) == 3
+
+
 def test_never_use_general_key_or_send_other_hosts(video, local, tmp_path, monkeypatch):
     url = "https://youtube.com.example.org/watch?v=abC123-xY_Z"
     video.prepare(tmp_path, url)
     monkeypatch.delenv("NEUMANN_GEMINI_FREE_KEY")
     monkeypatch.setenv("GEMINI_API_KEY", "could-be-billed")
+    video.REPO_ENV.parent.mkdir()
+    video.REPO_ENV.write_text("GEMINI_API_KEY=ignored\nNEUMANN_GEMINI_FREE_KEY=\n")
     video.prepare(tmp_path, URL, public=True)
     assert [c[0] for c in local] == [url, URL]
 

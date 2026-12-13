@@ -15,6 +15,28 @@ from urllib.parse import parse_qs, urlsplit
 import gemini_video
 import local_media
 
+# Resolve the linked skill back to agent-core. Never look in the caller's vault or cwd.
+REPO_ENV = Path(__file__).resolve().parents[3] / ".env"
+
+
+def gemini_key():
+    """Read just the dedicated key, without executing the file or exporting secrets."""
+    key = os.environ.get("NEUMANN_GEMINI_FREE_KEY", "").strip()
+    if key:
+        return key
+    try:
+        lines = REPO_ENV.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return ""
+    for line in lines:
+        match = re.fullmatch(
+            r"""(?:export\s+)?NEUMANN_GEMINI_FREE_KEY\s*=\s*(['"]?)([a-zA-Z0-9_.+/=-]+)\1(?:\s+#.*)?""",
+            line.strip(),
+        )
+        if match:
+            return match[2]
+    return ""
+
 
 def sha256(path):
     with path.open("rb") as stream:
@@ -140,9 +162,9 @@ def prepare(vault, value, *, public=False, local=False, refresh=False):
     meta = {"format": 2, "id": video_id, "created": now.isoformat(), "source": resource}
     if video_id.startswith("url-"):
         meta.update(source=None, needs_canonical_url=True)
-    key = os.environ.get("NEUMANN_GEMINI_FREE_KEY", "").strip()
     notes = None
     if not local_only:
+        key = gemini_key()
         if key:
             try:
                 notes = gemini_video.analyze(source, key)
