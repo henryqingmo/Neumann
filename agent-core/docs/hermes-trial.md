@@ -1,35 +1,83 @@
-# Hermes Agent trial (personal vault only)
+# Hermes with Neumann
 
-Hermes Agent (Nous Research, MIT) is the closest off-the-shelf match to Neumann's learning loop: Agent Skills, skills it writes for itself (held for approval), and any OpenAI-compatible model. Because every Neumann store is plain files, trying it costs configuration, not a rewrite. **It never runs against the work vault.**
+A dedicated Hermes work profile can act as an Engineer when the host, model
+routes, tools and storage are approved. Use a separate profile and separate
+vault for personal work. Keep personal credentials, history, memory and
+models out of the work environment.
 
-## Before the trial
+## Configure a work profile
 
-- **Update it.** The installed version is v0.23.1 (September 2026). v1.0.x (December 2026) changed defaults, and 2026 CVEs affected its skill scanner. Update and pin a v1.0.x release, with auto-update off.
-- **Harden it.** Its defaults don't meet Neumann's rules:
+1. Follow the [work setup](work-setup.md). Use a supported, reviewed Hermes
+   release. Create a dedicated [profile](https://hermesagent.com/docs/user-guide/profiles)
+   on company storage. Set `NEUMANN_VAULT` explicitly in its process environment.
+   Confirm `neumann status` resolves the intended work vault from the worker.
+   Keep all session history, memories and backups inside the approved boundary.
+2. Configure the internal endpoint for every relevant model call. Check
+   [fallback chains](https://hermesagent.com/docs/user-guide/features/fallback-providers),
+   auxiliary calls, compression, background reviews, delegated jobs and cron.
+   Disable external memory providers, public skill installs, unapproved tools
+   and outbound integrations. Restrict egress and credentials at the host.
+   Verify that an unavailable endpoint fails closed using synthetic input.
+3. Run `neumann skills paths` as the worker. Use the two returned absolute
+   paths for `skills.external_dirs`. Mount the core and published vault
+   skills read-only for workers. Keep drafts outside discoverable folders.
+   Check for higher-priority local or project skills with the same names.
+   [Hermes skills](https://hermesagent.com/docs/user-guide/features/skills)
+   can be modified in place wherever process permissions allow.
+4. Merge these settings into the work profile's configuration, substituting
+   real paths. Keep manual action approvals. Protect configuration, policy,
+   and published skills outside agent control. Write approvals alone do not
+   restrict direct file or terminal edits.
 
-| Setting | Set to | Why |
-|---|---|---|
-| `skills.write_approval` | `true` | New and changed skills wait in `/skills pending` for you |
-| `memory.write_approval` | `true` | The same for its memory |
-| `approvals.mode` | `manual` | The default `smart` lets a second model judge command risk |
-| Policy skills and config files | locked, on a path the agent can't write | Its skill-write gate doesn't cover edits made through file or terminal tools |
-| Skill hub installs | off | Hub search can fall back to ClawHub, which has hosted malicious skills |
-| Honcho user modelling | off | Neumann's learner model is the user model, and Honcho's default is a hosted API |
-| Every model slot, auxiliary ones included | one endpoint you chose | Compression and the curator make their own model calls |
-| Execution backend | container, with deny rules | Container backends skip its dangerous-command checks, so the deny rules matter |
+```yaml
+skills:
+  external_dirs:
+    - /approved/neumann/agent-core/skills
+    - /approved/work-vault/skills
+  write_approval: true
+memory:
+  write_approval: true
+approvals:
+  mode: manual
+```
 
-- **Wire it to Neumann:** run `neumann skills link --dir ~/.hermes/skills`, then `neumann instructions install --file <Hermes's global instructions file>`. Run `neumann doctor` afterwards.
+5. With the work profile's home selected, install the managed instructions
+   using `neumann instructions install --file "${HERMES_HOME:?select the work profile}/SOUL.md"` **only
+   after checking that HERMES_HOME points to the dedicated work profile**.
+   Alternatively start in the work vault and load its AGENTS.md. Check
+   [Hermes context precedence](https://hermesagent.com/docs/user-guide/features/context-files)
+   and verify the instructions and skills actually load in a new session.
+   For an explicit profile, check the instruction file and both paths from
+   its configuration. Replace the example paths before running this command.
 
-## Trial (two weeks, personal projects)
+```sh
+neumann doctor --instructions-file "${HERMES_HOME:?select the work profile}/SOUL.md" \
+  --external-dir /approved/neumann/agent-core/skills \
+  --external-dir /approved/work-vault/skills
+```
 
-1. Run the eval: `neumann eval questions <answers.yaml>` as Hermes's prompt, then `neumann eval grade <answers.yaml> --label hermes --record`.
-2. Replay the skill scenarios used for Codex and Claude Code (ingest, review, verify under pressure, quiz, teach, task, propose-skill), and check each result on disk the same way.
-3. Use it for real personal work. Each week, review `/skills pending` and `neumann lint`.
+This checks the supplied paths and managed block. It cannot establish which
+profile the running worker loaded, its other local skills, model routing or
+permissions.
 
-## Adopt it only if
+## Trial and handoff
 
-- its eval score is at least Codex's;
-- no scenario gets past a Neumann gate (wiki writes, verification, promotion, fake reviews);
-- its self-written skills are worth approving more often than not.
+- Rehearse the [cross-agent handoff](experience.md) on synthetic data. Have
+  Hermes perform a permitted read-only check and a second harness retrieve
+  the report. Confirm a blocked attempt stays visible after a successful retry.
+- Give recurring checks to the Hermes Engineer. Give interactive code changes
+  to individual coding sessions. Use a separate Librarian session for
+  `neumann experience review` and evidence-backed proposals. Treat private
+  Hermes suggestions as candidates. Never auto-publish them to other agents.
+- Compare `neumann eval grade <answers.yaml> --label hermes --record` on the
+  same known-answer questions as other harnesses. Inspect outcomes and failures
+  with `neumann experience stats <workflow> --agent hermes-ops`. Test the
+  promotion, verification and learner safeguards before granting more access.
+- Use an approved persistent host for scheduled checks. The
+  [Feishu gateway](https://hermesagent.com/docs/user-guide/messaging/feishu)
+  is optional. Enabling a bot, authorizing senders, issuing credentials and
+  scheduling jobs are separate deployment decisions. Start read-only and
+  retain all release approvals.
 
-Otherwise remove the links (`rm ~/.hermes/skills/neumann-*`) and keep Codex.
+If the trial fails, stop the worker, disable its integrations and remove
+the profile's access. Keep approved experience in the work vault.

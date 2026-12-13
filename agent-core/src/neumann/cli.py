@@ -35,12 +35,12 @@ from neumann.vault import (
     resolve_vault,
     user_config,
 )
-from neumann import dial, learner, mentor_cli
+from neumann import dial, experience, experience_cli, learner, mentor_cli
 from neumann.doctor import run_checks
 from neumann.evals import grade, load_questions, record, render_prompt
 from neumann.instructions import default_instruction_files, install_instructions
 from neumann.hooks import install_hook, pre_commit_problems
-from neumann.tasks import finish_task, list_tasks, start_task
+from neumann.tasks import claim_task, finish_task, list_tasks, start_task
 from neumann.vaultgit import init_vault
 from neumann.workflow import WorkflowError, check_drafts, cite, dependency_pins, promote, verify
 
@@ -105,13 +105,19 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--id", help="source id (default: derived from the resource)")
     sub.add_parser("schema", help="print the wiki page schema")
     p = sub.add_parser("skills", parents=[vault], help="link skills into agent tools; check and promote skill drafts")
-    p.add_argument("action", choices=["link", "check", "promote"])
+    p.add_argument("action", choices=["link", "check", "promote", "paths", "propose"])
     p.add_argument("name", nargs="?", help="skill draft name (check, promote)")
+    p.add_argument("--task", help="source task ID for propose")
+    p.add_argument("--attempt", type=int, help="successful attempt number for propose")
+    p.add_argument("--file", help="complete proposed SKILL.md (file or - for stdin)")
     p.add_argument("--dir", action="append", type=Path, help="skill folder to link into (default: installed tools)")
     p = sub.add_parser("instructions", help="add Neumann's short block to each agent tool's global instructions")
     p.add_argument("action", choices=["install"])
     p.add_argument("--file", action="append", type=Path, help="instructions file (default: those of installed tools)")
-    sub.add_parser("doctor", parents=[vault], help="check this machine's Neumann setup end to end")
+    p = sub.add_parser("doctor", parents=[vault], help="check this machine's Neumann setup end to end")
+    p.add_argument("--instructions-file", type=Path, help="check this profile's managed instruction block")
+    p.add_argument("--external-dir", action="append", type=Path,
+                   help="check an external skill path instead of conventional links, repeat for both paths")
     p = sub.add_parser("init", help="create a vault: stores, settings, agent instructions, git and its hook")
     p.add_argument("path", type=Path)
     p.add_argument("--deployment", choices=["personal", "work"], default="personal")
@@ -120,9 +126,14 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p = sub.add_parser("hook", parents=[vault], help="run a vault hook (git calls this)")
     p.add_argument("name", choices=["pre-commit"])
     p = sub.add_parser("task", parents=[vault], help="task notes: the Engineer's working memory")
-    p.add_argument("action", choices=["start", "list", "finish"])
-    p.add_argument("title", nargs="?", help="title for start, task ID for finish")
+    p.add_argument("action", choices=["start", "claim", "list", "finish"])
+    p.add_argument("title", nargs="?", help="title for start, task ID for claim or finish")
     p.add_argument("--blocked", action="store_true", help="finish with an unresolved blocker")
+    p.add_argument("--agent", help="owner slug for a tracked start or claim")
+    p.add_argument("--workflow", help="comparable task family for a tracked start or claim")
+    p.add_argument("--skill", action="append", default=[], help="published skill to pin at start or claim, repeatable")
+    p.add_argument("--experience", help="finish with a structured JSON report (file or - for stdin)")
+    experience_cli.register(sub, vault, _limit)
     p = sub.add_parser("learn", help="the learner model: cards, graded reviews, misconceptions")
     learn = p.add_subparsers(dest="learn_cmd", required=True)
     q = learn.add_parser("add", parents=[vault], help="add a card for a wiki concept")
@@ -169,6 +180,10 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     if args.command == "schema":
         print(SCHEMA.read_text(encoding="utf-8"), end="")
         return 0
+    if args.command == "skills" and args.action != "propose" and any(
+        value is not None for value in (args.task, args.attempt, args.file)
+    ):
+        parser.error("--task, --attempt and --file belong to skills propose")
     if args.command == "skills" and args.action == "link":
         return _skills(args)
     if args.command == "init":
@@ -200,6 +215,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "hooks": _hooks,
         "hook": _hook,
         "task": _task,
+        "experience": experience_cli.run,
         "eval": _eval,
         "learn": _learn,
         "dial": _dial,
@@ -474,25 +490,44 @@ def _hook(args, root: Path, today: date, confirm) -> int:
 
 
 def _task(args, root: Path, today: date, confirm) -> int:
+    tracking = args.agent is not None or args.workflow is not None or args.skill
+    if tracking and args.action not in ("start", "claim"):
+        raise WorkflowError("--agent, --workflow and --skill belong to task start or claim")
     if args.action == "finish":
         if not args.title:
             raise WorkflowError("task finish needs an ID from task list")
-        gaps = learning_gaps(root, datetime.now(timezone.utc), args.title)
-        status = "blocked" if args.blocked else "done"
-        finish_task(root, args.title, status)
+        if args.experience is not None and args.blocked:
+            raise WorkflowError("set outcome in the experience report instead of using --blocked")
+        report = experience_cli.read_report(args.experience) if args.experience is not None else None
+        status = finish_task(root, args.title, "blocked" if args.blocked else "done", report=report)
         print(f"{args.title}: {status}")
-        _print_gaps(gaps)
+        # Saving a report shifts the line numbers of evidence in the task body.
+        try:
+            _print_gaps(learning_gaps(root, datetime.now(timezone.utc), args.title))
+        except (WorkflowError, ValueError, OSError, yaml.YAMLError) as exc:
+            print(f"Task saved. Study suggestions unavailable: {exc}", file=sys.stderr)
         return 0
-    if args.blocked:
-        raise WorkflowError("--blocked belongs to task finish")
+    if args.blocked or args.experience is not None:
+        raise WorkflowError("--blocked and --experience belong to task finish")
+    if args.action == "claim":
+        if not args.title:
+            raise WorkflowError("task claim needs an ID from task list")
+        attempt = claim_task(root, args.title, args.agent, args.workflow, args.skill)
+        print(f"{args.title}: {args.agent} attempt {attempt}")
+        return 0
     if args.action == "start":
         if not args.title:
             print("neumann: `task start` needs a title", file=sys.stderr)
             return 2
-        print(start_task(root, args.title, today))
+        print(start_task(root, args.title, today, agent=args.agent, workflow=args.workflow, skills=args.skill))
         return 0
     for t in list_tasks(root):
-        print(f"{t.status:6} {t.id}  {t.title}")
+        suffix = ""
+        if t.experience:
+            suffix = f"  [{t.experience['workflow']}]"
+            if current := t.experience.get("current"):
+                suffix += f" {current['agent']} attempt {current['attempt']}"
+        print(f"{t.status:6} {t.id}  {t.title}{suffix}")
     return 0
 
 
@@ -578,6 +613,19 @@ def _learn(args, root: Path, today: date, confirm) -> int:
 
 
 def _skill_drafts(args, root: Path, today: date, confirm) -> int:
+    if args.action == "propose":
+        if not all((args.name, args.task, args.attempt, args.file)):
+            raise WorkflowError("skills propose needs a name, --task, --attempt and --file")
+        try:
+            text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise WorkflowError("could not read proposed SKILL.md") from exc
+        draft = experience.propose(root, list_tasks(root), args.name, args.task, args.attempt, text)
+        print(f"Draft for human review: {draft.relative_to(root)}/SKILL.md")
+        return 0
+    if args.action == "paths":
+        print(json.dumps([str(skills_source()), str(root / "skills")]))
+        return 0
     drafts = root / "drafts" / "skills"
     if args.action == "check":
         names = [args.name] if args.name else sorted(d.name for d in drafts.iterdir() if d.is_dir()) if drafts.is_dir() else []
@@ -607,7 +655,8 @@ def _skill_drafts(args, root: Path, today: date, confirm) -> int:
 
 
 def _doctor(args, root: Path, today: date, confirm) -> int:
-    results = run_checks(root, Path.home(), skills_source(), today)
+    results = run_checks(root, Path.home(), skills_source(), today,
+                         instructions_file=args.instructions_file, external_dirs=args.external_dir)
     for name, ok, detail in results:
         print(f"{'ok  ' if ok else 'FAIL'}  {name:20} {detail}")
     return 0 if all(ok for _, ok, _ in results) else 1

@@ -10,7 +10,7 @@ Agents can write drafts, task notes and review records. Review promotions and ve
 
 ## A first engineering task
 
-Start with one agent tool that can read files and run `neumann`. Use one writer at a time. Keep work and personal vaults separate and follow the [work setup guide](agent-core/docs/work-setup.md) before using internal data. Pass task IDs and page IDs between sessions so a new session can recover the evidence.
+Start with one agent tool that can read files and run `neumann`. Use one writer per task and one for shared drafts and approvals. Keep work and personal vaults separate and follow the [work setup guide](agent-core/docs/work-setup.md) before using internal data. Pass task IDs and page IDs between sessions so a new session can recover the evidence.
 
 Try a read-only rehearsal first. Ask “Plan the deployment of checkout build B42 to staging. Show me the checks and where each comes from. Leave the environment unchanged.”
 
@@ -161,6 +161,27 @@ Explicit feedback from several sessions can suggest a style change. Only
 you approve a lasting change. See the [Mentor guide](agent-core/docs/mentor.md)
 for private example packs, optional semantic matching and tutor evaluations.
 
+## Share experience between Engineers
+
+A Hermes worker and an interactive coding session can hand off one task
+without exchanging chat transcripts. Start with the [worked example](agent-core/docs/experience.md)
+or [configure a dedicated Hermes profile](agent-core/docs/hermes-trial.md).
+
+```bash
+neumann experience history verify-canary
+neumann task start "Check staging canary" --agent hermes-ops --workflow verify-canary
+neumann task list
+# At the end of the attempt, provide the structured report described in the example.
+neumann task finish <task-id> --experience report.json
+neumann experience review verify-canary
+neumann experience stats verify-canary
+```
+
+Reports stay in task Markdown. Review failures and extra steps across agents,
+compare outcomes by skill revision and propose a draft from a successful
+attempt. Only a human can approve publication. Existing untracked tasks
+continue to work.
+
 ## From engineering tasks to study suggestions
 
 Link relevant topics in task notes with `[[checkout]]`. Under **Open questions** or **Learning gaps**, use one bullet per question and mark resolved items with `- [x]`. For example, a task investigating duplicate orders might ask when `[[retry-policy]]` permits another attempt.
@@ -192,7 +213,7 @@ A changed policy puts checkout and its downstream dependents on hold. Recheck th
 
 - Existing records stay on disk. Page verification now covers a specific revision of the claims and evidence. Use `neumann verify <page>` after checking a legacy or changed page.
 - Run `neumann learn stale` to list cards held out of quizzes. Check each against `neumann read <page>`. If the answer still holds, run `neumann learn revalidate <card>` yourself to retain its schedule. Otherwise suspend the old card and create a replacement. Grading now requires a nonempty `--response`.
-- Promotion and verification refuse pending wiki edits or staged changes to the paths they need. Unrelated staged work stays separate. On ordinary write or commit failure the CLI restores affected files. Use one writer per vault. This recovery does not cover power loss or simultaneous edits.
+- Promotion and verification refuse pending wiki edits or staged changes to the paths they need. Unrelated staged work stays separate. On ordinary write or commit failure the CLI restores affected files. Keep one writer for these Git operations. Recovery does not cover power loss or simultaneous edits. The task CLI coordinates local claims and finishes separately.
 
 ## Layout
 

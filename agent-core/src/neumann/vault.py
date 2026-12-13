@@ -19,6 +19,7 @@ class VaultNotFound(Exception):
 class VaultConfig:
     root: Path
     deployment: str | None = None
+    record_effort: bool = False
     repos: dict[str, Path] = field(default_factory=dict)
     review_days: dict[str, int] = field(default_factory=dict)
     inbox_max: int | None = None
@@ -33,6 +34,7 @@ def load_config(root: Path) -> VaultConfig:
     return VaultConfig(
         root=root,
         deployment=data.get("deployment"),
+        record_effort=data.get("experience", {}).get("record_effort") is True,
         repos=repos,
         review_days={k: int(v) for k, v in data.get("review_days", {}).items()},
         inbox_max=data.get("inbox", {}).get("max_drafts"),
