@@ -147,7 +147,7 @@ If running the helper manually, remove the reported work directory after use.
 ### Queue videos for later
 
 Ask your agent to “queue these lectures”, “show me what's ready” or “summarize
-video 3”. You can also add files and YouTube links directly. Each add returns
+video 3”. You can also add files, YouTube and Bilibili links directly. Each add returns
 job IDs right away, even while other videos are processing.
 
 ```bash
@@ -161,11 +161,11 @@ neumann video show 3 --json
 Put one source per line in a UTF-8 watchlist. Blank lines and lines starting
 with `#` are ignored. Relative paths start in the watchlist's directory.
 Keep files available until processing finishes. Use a local file for private,
-signed or non-YouTube media to keep potential access tokens out of the queue.
+signed or other unsupported media to keep potential access tokens out of the queue.
 
 Local extraction is the default. Use `--public` only for a batch of confirmed
-public YouTube links you permit Gemini to analyze. One Gemini worker and one
-local worker can run at the same time. If Gemini is unavailable, the same job
+public YouTube links you permit Gemini to analyze. Download, local media, Gemini and
+notes workers can run concurrently. If Gemini is unavailable, the same job
 joins the local queue. Workers detach from the terminal and exit when idle.
 Matching active jobs share an ID. Completed personal snapshots are checked
 and reused unless you pass `--refresh`.
@@ -177,13 +177,20 @@ and reused unless you pass `--refresh`.
 | `neumann video prioritize 3` | Put a waiting job first for its worker. |
 | `neumann video pause` | Finish active attempts and hold new jobs. |
 | `neumann video resume` | Unpause or restart unfinished work after a reboot or interruption. |
-| `neumann video retry 3` | Retry a failed job with its original processing mode. |
+| `neumann video retry 3` | Retry from the failed stage using any retained checkpoints. |
 | `neumann video remove 3` | Remove a non-running job. Personal snapshots and original files stay intact. |
 
 Every queue command supports `--json`. Queue state lives under
 `.git/neumann/video-queue/` in the initialized vault and stays on this machine.
 After a restart, run `resume` or add another batch to restart the workers.
-An interrupted video restarts from the beginning if it has no reusable snapshot.
+Queued downloads keep partial files for yt-dlp to resume when the source
+supports it. Use `neumann video events --follow` for completion and failure alerts.
+
+For a personal study library, use `neumann video add --notes ./lecture.mp4`.
+Analysis uses one context for the whole video. A **completed** job has
+searchable notes, timestamps and practice questions. See the
+[video pipeline guide](agent-core/docs/video-pipeline.md) for local model
+setup, text mode, download recovery, Q&A and draft review.
 
 **Ready** means the evidence is available for review. Ask for a summary or
 import when you want one. The queue never writes drafts. Work vaults accept

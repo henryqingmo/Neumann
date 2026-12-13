@@ -107,8 +107,9 @@ class Evidence:
         meta = _read(folder / "metadata.json")
         key = meta.get("id", "")
         youtube = re.fullmatch(r"youtube-([A-Za-z0-9_-]{11})", key)
+        bili = re.fullmatch(r"bilibili-(BV[A-Za-z0-9]{10}|av[0-9]+)-([1-9][0-9]{0,4})", key)
         if (meta.get("format") != 2 or (not work and key != folder.parent.name)
-                or not (youtube or re.fullmatch(r"(?:url|file)-[a-f0-9]{64}", key))):
+                or not (youtube or bili or re.fullmatch(r"(?:url|file)-[a-f0-9]{64}", key))):
             raise WorkflowError("unexpected snapshot ID or format, prepare the video again")
         provider = meta.get("provider")
         if (provider not in ("local", "gemini") or (provider == "gemini" and not youtube)
@@ -139,7 +140,17 @@ class Evidence:
             evidence.revision = _text(plan.get("revision"), "work revision")
         elif youtube:
             evidence.url = f"https://www.youtube.com/watch?v={youtube[1]}"
+        elif bili:
+            suffix = "" if bili[2] == "1" else f"?p={bili[2]}"
+            evidence.url = f"https://www.bilibili.com/video/{bili[1]}{suffix}"
         return evidence
+
+    def link(self, seconds):
+        if not self.url or self.revision:
+            return self.url
+        sep = "&" if "?" in self.url else "?"
+        unit = "s" if "youtube.com/" in self.url else ""
+        return f"{self.url}{sep}t={int(seconds)}{unit}"
 
     def moment(self, root, row):
         """Bind a claim to a real interval and the primary evidence it can cite."""
@@ -175,7 +186,7 @@ class Evidence:
                 raise WorkflowError("expected the transcript or a frame within the cited interval")
         if self.url:
             if self.revision is None:
-                label = f"[{label}]({self.url}&t={int(start)}s)"
+                label = f"[{label}]({self.link(start)})"
             resource = self.url
         else:
             resource = (self.folder / name).relative_to(root).as_posix()

@@ -8,10 +8,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
+import tomllib
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import video
+import video_download
 
 
 SCHEMA = """
@@ -36,8 +39,21 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at TEXT
 );
 """
+COLUMNS = {
+    "mode": "TEXT NOT NULL DEFAULT 'default'", "notes": "INTEGER NOT NULL DEFAULT 0",
+    "note_directory": "TEXT", "owner": "TEXT", "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "progress": "TEXT", "message": "TEXT",
+}
 ORDER = "priority DESC, id"
-WORKERS = ("local", "gemini")
+WORKERS = {"local": 1, "gemini": 1, "fetch": 2, "notes": 2}
+
+
+def slots(root, worker):
+    settings = tomllib.loads((root / "neumann.toml").read_text()).get("video", {})
+    count = settings.get(worker + "_workers", WORKERS[worker])
+    if type(count) is not int or not 1 <= count <= 8:
+        raise ValueError(f"video.{worker}_workers must be between 1 and 8")
+    return [worker] + [f"{worker}-{i}" for i in range(1, count)]
 
 
 def storage(root):
@@ -54,6 +70,15 @@ def connect(root):
     db = sqlite3.connect(storage(root) / "queue.sqlite3", timeout=10)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        fields = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        for column, definition in COLUMNS.items():
+            if column not in fields:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
+        db.execute("""CREATE TABLE IF NOT EXISTS events (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, job INTEGER, status TEXT, message TEXT,
+            created TEXT DEFAULT CURRENT_TIMESTAMP)""")
     return db
 
 
@@ -68,33 +93,44 @@ def inputs(args, deployment, strategy):
                 items.append((value, path.parent))
     if not items:
         raise ValueError("provide at least one video or a nonempty --file watchlist")
+    notes = bool(getattr(args, "notes", False))
+    mode = getattr(args, "mode", None)
+    if deployment == "work" and notes:
+        raise ValueError("work vaults only prepare temporary local evidence")
+    if mode == "gemini" and (not args.public or strategy == "local"):
+        raise ValueError("gemini requires --public and an enabled personal YouTube configuration")
+    if args.public and mode in ("text", "multimodal"):
+        raise ValueError("--public cannot be combined with a local mode")
+    mode = "multimodal" if mode == "gemini" or (not mode and notes) else mode or "default"
     batch = []
     for value, base in items:
         key, source = video.normalize(value, base=base)
         if deployment == "work" and key is not None:
             raise ValueError("work vaults accept approved local files only")
-        if key and not key.startswith("youtube-"):
-            raise ValueError("queue YouTube links or local files only. Other URLs can contain secrets")
-        if args.public and not key:
+        if key and not key.startswith(("youtube-", "bilibili-")):
+            raise ValueError("queue YouTube, Bilibili or local files only. Other URLs can contain secrets")
+        if args.public and not (key and key.startswith("youtube-")):
             raise ValueError("--public requires a personal YouTube link")
         worker = "gemini" if args.public and strategy != "local" else "local"
-        batch.append((str(source), deployment, worker, args.refresh))
+        if worker == "local" and key and mode != "default":
+            worker = "fetch"
+        batch.append((str(source), deployment, worker, args.refresh, mode, notes))
     return batch
 
 
 def enqueue(db, batch):
     ids = []
-    for source, deployment, worker, refresh in batch:
+    for source, deployment, worker, refresh, mode, notes in batch:
         active = db.execute("""
             SELECT id FROM jobs WHERE source=? AND deployment=? AND requested=? AND refresh=?
-            AND status IN ('running', 'queued')
-        """, (source, deployment, worker, refresh)).fetchone()
+            AND mode=? AND notes=? AND status IN ('running', 'queued')
+        """, (source, deployment, worker, refresh, mode, notes)).fetchone()
         if active:
             job_id = active["id"]
         else:
             job_id = db.execute("""
-                INSERT INTO jobs(source, deployment, requested, worker, refresh) VALUES (?, ?, ?, ?, ?)
-            """, (source, deployment, worker, worker, refresh)).lastrowid
+                INSERT INTO jobs(source, deployment, requested, worker, refresh, mode, notes) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (source, deployment, worker, worker, refresh, mode, notes)).lastrowid
         ids.append(job_id)
     return list(dict.fromkeys(ids))
 
@@ -120,6 +156,7 @@ def remove(root, db, job):
             raise ValueError("unexpected temporary work video directory")
         if path.exists():
             shutil.rmtree(path)
+    video_download.discard(root, job["id"])
     db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
 
 
@@ -132,11 +169,16 @@ def change(root, db, args):
         if job["status"] != "queued":
             raise ValueError("only a queued video can be prioritized")
         db.execute("UPDATE jobs SET priority=(SELECT MAX(priority)+1 FROM jobs) WHERE id=?", (args.id,))
+    if args.action == "analyze":
+        if job["deployment"] != "personal" or job["status"] != "ready":
+            raise ValueError("analyze requires ready personal evidence")
+        db.execute("""UPDATE jobs SET notes=1, worker='notes', status='queued', message=NULL,
+                      stage=NULL, finished_at=NULL WHERE id=?""", (args.id,))
     if args.action == "retry":
         if job["status"] != "failed":
             raise ValueError("only a failed video can be retried")
         db.execute("""UPDATE jobs SET status='queued', stage=NULL, error=NULL, finished_at=NULL,
-                      worker=requested, fallback=NULL WHERE id=?""", (args.id,))
+                      attempts=0, progress=NULL WHERE id=?""", (args.id,))
     return [get(db, args.id)]
 
 
@@ -153,7 +195,7 @@ def acquire(lock):
 
 
 def worker_lock(root, worker):
-    if worker not in WORKERS:
+    if not re.fullmatch(r"(?:local|gemini|fetch|notes)(?:-[1-7])?", worker):
         raise ValueError("invalid video worker")
     return sqlite3.connect(storage(root) / f"{worker}.lock", timeout=0)
 
@@ -161,7 +203,7 @@ def worker_lock(root, worker):
 def requeue_interrupted(root, db, worker):
     # Only the owner of this worker lock can discard an interrupted attempt.
     # Completed snapshots and the direct helper's temporary files live elsewhere.
-    for job in db.execute("SELECT id FROM jobs WHERE worker=? AND status='running'", (worker,)):
+    for job in db.execute("SELECT id FROM jobs WHERE COALESCE(owner,worker)=? AND status='running'", (worker,)):
         for path in storage(root).glob(f"job-{job['id']}-*"):
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
@@ -169,7 +211,8 @@ def requeue_interrupted(root, db, worker):
 
 
 def recover(root, db):
-    for worker in WORKERS:
+    for row in db.execute("SELECT DISTINCT COALESCE(owner,worker) FROM jobs WHERE status='running'").fetchall():
+        worker = row[0]
         with closing(worker_lock(root, worker)) as lock:
             if acquire(lock):
                 requeue_interrupted(root, db, worker)
@@ -180,62 +223,107 @@ def start_pending(root, db):
         db.execute("BEGIN IMMEDIATE")
         if paused(db):
             return
-        for row in db.execute("SELECT DISTINCT worker FROM jobs WHERE status='queued'"):
-            worker = row["worker"]
-            with closing(worker_lock(root, worker)) as lock:
-                if not acquire(lock):
-                    continue
-            # The worker takes the lock again after this transaction. Concurrent
-            # additions can start extra contenders but only one will process jobs.
-            try:
-                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(root), worker],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True)
-            except OSError as error:
-                raise ValueError("videos saved. Cannot launch worker, run 'neumann video resume'") from error
+        for worker, count in db.execute("SELECT worker,count(*) FROM jobs WHERE status='queued' GROUP BY worker"):
+            for slot in slots(root, worker):
+                with closing(worker_lock(root, slot)) as lock:
+                    if not acquire(lock):
+                        continue
+                try:
+                    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(root), slot],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                except OSError as error:
+                    raise ValueError("videos saved. Cannot launch worker, run 'neumann video resume'") from error
+                count -= 1
+                if not count:
+                    break
+
+
+def handoff(root, db, job, worker, fallback=None, result=None):
+    with db:
+        if result:
+            record_snapshot(db, job, result)
+        db.execute("""UPDATE jobs SET status='queued', worker=?, stage=NULL, owner=NULL,
+                      fallback=COALESCE(?,fallback) WHERE id=?""", (worker, fallback, job["id"]))
+    start_pending(root, db)
+
+
+def record_snapshot(db, job, result):
+    db.execute("""UPDATE jobs SET provider=?, directory=?, cached=?, fallback=? WHERE id=?""",
+               (result["provider"], result["directory"], result["cached"],
+                job["fallback"] or result.get("fallback"), job["id"]))
+
+
+def finish(db, job_id, status, message=None, directory=None):
+    with db:
+        db.execute("""UPDATE jobs SET status=?, owner=NULL, stage=CASE WHEN ?='failed' THEN stage END,
+                      note_directory=?, message=?, error=?, finished_at=CURRENT_TIMESTAMP WHERE id=?""",
+                   (status, status, directory, message, message if status == "failed" else None, job_id))
+        db.execute("INSERT INTO events(job,status,message) VALUES(?,?,?)", (job_id, status, message))
 
 
 def run_job(root, db, job):
-    def progress(stage):
+    def progress(stage, sample=None):
         with db:
-            db.execute("UPDATE jobs SET stage=? WHERE id=?", (stage, job["id"]))
+            db.execute("UPDATE jobs SET stage=?, progress=? WHERE id=?",
+                       (stage, json.dumps(sample) if sample else None, job["id"]))
+
+    def process(run):
+        if video.settings_for(root)[0] != job["deployment"]:
+            raise ValueError("deployment changed")
+        if job["worker"] == "notes":
+            import video_notes
+            note = video_notes.generate(root, job, run)
+            video_download.discard(root, job["id"])
+            if note:
+                finish(db, job["id"], "completed", directory=str(note))
+            else:
+                finish(db, job["id"], "ready", "configure a local video runner, then run video analyze")
+        else:
+            result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
+                                   refresh=job["refresh"], queued=run)
+            if job["notes"]:
+                handoff(root, db, job, "notes", result=result)
+                return
+            video_download.discard(root, job["id"])
+            record_snapshot(db, job, result)
+            finish(db, job["id"], "ready")
 
     try:
         with TemporaryDirectory(dir=storage(root), prefix=f"job-{job['id']}-") as workspace:
-            run = video.QueueRun(job["deployment"], Path(workspace), progress, job["fallback"])
-            result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
-                                   refresh=job["refresh"], queued=run)
+            run = video.QueueRun(job["deployment"], Path(workspace), progress, job["fallback"],
+                                 job["id"], root, job["worker"], job["mode"])
+            for attempt in range(3):
+                try:
+                    process(run)
+                    break
+                except video_download.DownloadError:
+                    if attempt == 2:
+                        raise
+                    progress("retrying")
+                    time.sleep(2 ** attempt)
+    except video.Downloaded:
+        handoff(root, db, job, "local")
     except video.LocalFallback as exc:
-        with db:
-            db.execute("""UPDATE jobs SET status='queued', worker='local', stage=NULL,
-                          fallback=? WHERE id=?""", (str(exc), job["id"]))
-        start_pending(root, db)
+        handoff(root, db, job, "local" if job["mode"] == "default" else "fetch", str(exc))
     except Exception as exc:
-        # Isolate failures and never persist arbitrary provider or tool output.
         if isinstance(exc, video.local_media.MediaError):
             message = str(exc)
         elif isinstance(exc, FileNotFoundError):
             message = "file missing. Restore the file and retry"
         else:
             message = f"{type(exc).__name__} while preparing video. Check the file and vault settings"
-        with db:
-            db.execute("""UPDATE jobs SET status='failed', error=?, finished_at=CURRENT_TIMESTAMP
-                          WHERE id=?""", (message, job["id"]))
-    else:
-        with db:
-            db.execute("""UPDATE jobs SET status='ready', stage=NULL, provider=?, directory=?, cached=?,
-                          fallback=?, finished_at=CURRENT_TIMESTAMP WHERE id=?""",
-                       (result["provider"], result["directory"], result["cached"],
-                        job["fallback"] or result.get("fallback"), job["id"]))
+        finish(db, job["id"], "failed", message)
 
 
-def drain(root, db, worker):
-    with closing(worker_lock(root, worker)) as lock:
+def drain(root, db, slot):
+    worker = slot.split("-")[0]
+    with closing(worker_lock(root, slot)) as lock:
         with db:
             db.execute("BEGIN IMMEDIATE")
             if not acquire(lock):
                 return
-            requeue_interrupted(root, db, worker)
+            requeue_interrupted(root, db, slot)
         while True:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -246,18 +334,28 @@ def drain(root, db, worker):
                     # caller never sees a worker that's already decided to exit.
                     lock.rollback()
                     return
-                db.execute("UPDATE jobs SET status='running', stage='checking' WHERE id=?", (job["id"],))
+                db.execute("""UPDATE jobs SET status='running',stage='checking',owner=?,attempts=attempts+1
+                              WHERE id=?""", (slot, job["id"]))
             run_job(root, db, job)
 
 
 def command(root, db, args):
     action = args.action
     if action == "add":
+        for worker in WORKERS:
+            slots(root, worker)
         deployment, strategy, _ = video.settings_for(root)
         batch = inputs(args, deployment, strategy)
+    if action == "events":
+        rows = db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (args.after,))
+        return {"events": [dict(row) for row in rows]}
     with db:
         db.execute("BEGIN IMMEDIATE")
         recover(root, db)
+        if action in ("add", "resume"):
+            for row in db.execute("""SELECT id FROM jobs WHERE status='failed'
+                                  AND finished_at < datetime('now','-7 days')"""):
+                video_download.discard(root, row["id"])
         if action == "add":
             jobs = [get(db, i) for i in enqueue(db, batch)]
         elif action in ("list", "pause", "resume"):
@@ -268,9 +366,12 @@ def command(root, db, args):
         else:
             jobs = change(root, db, args)
         result = {"paused": paused(db), "jobs": [dict(job) for job in jobs]}
+        for item in result["jobs"]:
+            if item["progress"]:
+                item["progress"] = json.loads(item["progress"])
         if action == "remove":
             result["removed"] = args.id
-    if action in ("add", "resume", "retry", "prioritize"):
+    if action in ("add", "resume", "retry", "prioritize", "analyze"):
         start_pending(root, db)
     return result
 
@@ -278,6 +379,10 @@ def command(root, db, args):
 def display(result, args):
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
+        return
+    if "events" in result:
+        for event in result["events"]:
+            print(f"{event['seq']}  video {event['job']}  {event['status']}  {event['message'] or ''}")
         return
     if result["paused"]:
         print("Queue paused. Active attempts finish. Run 'neumann video resume' to continue.")
@@ -294,6 +399,14 @@ def display(result, args):
         provider = job["provider"] or job["worker"]
         label = job["source"] + (" (cached)" if job["cached"] else "")
         print(f"{job['id']:4}  {job['status']:8}  {job['stage'] or '-':14}  {provider:9}  {label}")
+        if job["progress"]:
+            p = {key: value if value is not None else "?" for key, value in job["progress"].items()}
+            print(f"      {p['percent']}%  {p['downloaded_bytes']} / {p['total_bytes']} bytes  "
+                  f"{p['speed']} B/s  ETA {p['eta']} s")
+        if job["note_directory"]:
+            print(f"      Notes: {job['note_directory']}/note.md")
+        if job["message"] and not job["error"]:
+            print(f"      {job['message']}")
         if job["fallback"]:
             print(f"      Local fallback: {job['fallback']}")
         if job["error"]:
@@ -312,6 +425,17 @@ if __name__ == "__main__":
                 drain(root, db, sys.argv[2])
             else:
                 args = SimpleNamespace(**json.load(sys.stdin))
-                display(command(root, db, args), args)
+                if args.action == "events" and args.follow:
+                    while True:
+                        result = command(root, db, args)
+                        if result["events"]:
+                            display(result, args)
+                            sys.stdout.flush()
+                            args.after = result["events"][-1]["seq"]
+                        time.sleep(1)
+                else:
+                    display(command(root, db, args), args)
+    except KeyboardInterrupt:
+        sys.exit(130)
     except (ValueError, OSError, sqlite3.Error) as exc:
         sys.exit(f"video queue: {exc}")
