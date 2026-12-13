@@ -57,7 +57,7 @@ Local matching weighs distinctive terms in the cue and prompt. The Mentor only c
 
 For optional semantic example matching, configure the [vault-specific encoder](semantic-search.md) and explicitly allow this additional use of the provider. Then add `--hybrid` to `mentor context`. The worker receives the short query (or topic when omitted) and eligible example **cues**, including personal cues. Keep those strings safe for that provider. The Mentor does not send the profile, example prompts or replies, task notes, learner records or wiki text to this encoder. The agent itself still sees the returned context. Use an approved agent for the vault.
 
-Cue vectors are cached by content hash and encoder identity inside the vault's local Git directory, in `neumann-mentor.sqlite3`. Without a local Git directory they live in memory for one call. The cache is disposable. If embedding fails, context returns a warning and local results. Wiki matching in this command stays local.
+Cue vectors are cached by content hash and encoder identity inside the vault's local Git directory, in `neumann-mentor.sqlite3`. Without a local Git directory they live in memory for one call. This includes linked Git worktrees, whose Git data may live outside the vault. Hybrid calls there encode the cues again. The cache is disposable. If embedding fails, context returns a warning and local results. Wiki matching in this command stays local.
 
 ## Feedback and approval
 

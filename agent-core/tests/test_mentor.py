@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -42,7 +43,8 @@ def pack(tmp_path):
 def test_default_fallback_and_idempotent_seed(vault):
     result = mentor.context(vault, NOW, "debugging", query="latency slow service")
     assert result["mode"] == "guide" and result["examples"][0]["id"] == "slow"
-    assert len(result["profile"]) == 3 and len(examples(vault, True)) == 30
+    assert len(result["profile"]) == 3 and all(text.strip() for text in result["profile"].values())
+    assert len(examples(vault, True)) == 30
     assert not (vault / "learner").exists()
     assert len(initialize(vault)["created"]) == 3
     target = vault / "learner/profile/goals.md"
@@ -67,6 +69,8 @@ def test_mode_override_and_quiz_do_not_leak(vault, pack, monkeypatch):
         result = mentor.context(vault, NOW, "debugging", query="scheduler", mode=mode, hybrid=True)
         assert not result["examples"] and "learner" not in result and "wiki" not in result
         assert ("profile" in result) == (mode == "quiz")
+        if mode == "quiz":
+            assert "engineering" in result["profile"]["personality"].lower()
 
 
 def test_pack_stays_out_of_work_and_wiki(vault, pack):
@@ -221,6 +225,7 @@ def test_evaluation_separate_from_grading(vault, tmp_path, capsys):
         "recall": "Which cache entry would you evict first?",
         "direct": "The build passed. Integration tests were skipped.",
     }
+    assert all(f"- {key} (" in prompt for key in replies)
     path.write_text(yaml.safe_dump(replies))
     assert main(args + ["--answers", str(path)]) == 0
     assert "7/7" in capsys.readouterr().out
@@ -247,3 +252,38 @@ def test_feedback_log_cannot_be_silently_repaired(vault):
     path.write_text("{bad json")
     with pytest.raises(WorkflowError, match="line 1"):
         mentor.review(vault)
+
+
+def test_interrupted_import_keeps_only_complete_files(vault, pack, monkeypatch):
+    link = Path.hardlink_to
+
+    def fail_example(dest, source):
+        if dest.name.startswith("personal-"):
+            raise OSError("interrupted")
+        link(dest, source)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", fail_example)
+        with pytest.raises(OSError, match="interrupted"):
+            initialize(vault, pack)
+    assert not list((vault / "learner/examples").glob("*.md"))
+    assert initialize(vault, pack)["created"] == ["personal-example.md"]
+    assert len(examples(vault, True)) == 31
+
+
+def test_feedback_write_failure_preserves_prior_events_and_unlocks(vault, monkeypatch):
+    args = vault, NOW, "cache", "guide", "trace", "helped"
+    mentor.feedback(*args, "one")
+    log = vault / "learner" / mentor.LOG
+    before = log.read_bytes()
+
+    def fail(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail)
+        with pytest.raises(OSError, match="interrupted"):
+            mentor.feedback(*args, "two")
+    assert log.read_bytes() == before
+    mentor.feedback(*args, "two")
+    assert mentor.review(vault)[0]["helped"] == 2

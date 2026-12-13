@@ -11,6 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -22,7 +23,7 @@ from neumann.sections import digest
 from neumann.semantic import BATCH
 from neumann.vault import load_config
 
-DEFAULTS = Path(__file__).resolve().parents[2] / "templates/mentor"
+DEFAULTS = Path(__file__).resolve().parent / "mentor_defaults"
 PROFILES = ("personality", "learning-preferences", "goals")
 STRATEGIES = ("hint", "prediction", "counterexample", "trace", "intuition", "direct", "prioritize")
 MODES = ("guide", "explain")
@@ -113,10 +114,14 @@ def initialize(root: Path, pack: Path | None = None):
     for path, (fm, body) in pending.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with path.open("x", encoding="utf-8") as out:
-                if fm:
-                    out.write("---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n")
-                out.write(body + "\n")
+            # Publish complete files without replacing a concurrent edit.
+            with TemporaryDirectory(dir=path.parent) as tmp:
+                stage = Path(tmp) / "record"
+                with stage.open("w", encoding="utf-8") as out:
+                    if fm:
+                        out.write("---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True) + "---\n")
+                    out.write(body + "\n")
+                path.hardlink_to(stage)
         except FileExistsError:
             kept.append(path.name)
         else:

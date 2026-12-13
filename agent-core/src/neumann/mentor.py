@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from neumann import dial, learner
 from neumann.errors import WorkflowError
@@ -57,27 +59,38 @@ def _edit(root):
     """Serialize competing agents without holding a lock during human review."""
     path = local(root, LOG)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_suffix(".lock")
-    try:
-        lock.mkdir()
-    except FileExistsError as exc:
-        raise WorkflowError("teaching feedback is being updated, retry after the other writer finishes") from exc
-    try:
+    # Use a stable inode. Closing the descriptor releases the advisory lock
+    # even after process death. Never unlink a lock another writer may hold.
+    git = root / ".git"
+    lock = (git / "neumann-mentor.lock" if git.is_dir() and not git.is_symlink()
+            else local(root, "reflections/teaching-feedback.lock"))
+    if lock.is_symlink():
+        raise WorkflowError("expected a local feedback lock")
+    with lock.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield path
-    finally:
-        lock.rmdir()
 
 
 def _append(path, now, key, event, **details):
     topic, mode, strategy = key
     entry = dict(at=now.isoformat(), topic=topic, mode=mode, strategy=strategy, event=event, **details)
-    if path.exists() and path.stat().st_size:
-        with path.open("rb") as stream:
-            stream.seek(-1, 2)
-            if stream.read() != b"\n":
-                raise WorkflowError("check the last teaching feedback entry and restore its newline")
-    with path.open("a", encoding="utf-8") as out:
-        out.write(json.dumps(entry) + "\n")
+    previous = path.read_bytes() if path.exists() else b""
+    if previous and not previous.endswith(b"\n"):
+        raise WorkflowError("check the last teaching feedback entry and restore its newline")
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        stage = Path(tmp) / "record"
+        with stage.open("wb") as stream:
+            stream.write(previous)
+            stream.write(json.dumps(entry).encode() + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        stage.replace(path)
 
 
 def feedback(root, now, topic, mode, strategy, outcome, session):
