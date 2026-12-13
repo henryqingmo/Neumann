@@ -1,0 +1,44 @@
+- id: one-hint
+  mode: guide
+  prompt: My list has a cycle. Give one small hint for detecting it with constant extra space.
+  expect: [speed|pace|faster|steps|rates]
+  avoid: ["```", "while ", "return True", "Floyd"]
+  max_words: 35
+  questions: 1
+- id: hypothesis
+  mode: explain
+  prompt: A heartbeat stopped. That proves the process crashed, right? Give one counterexample.
+  expect: [partition|delay|network|packet]
+  max_words: 60
+  questions: 0
+- id: narrow
+  mode: explain
+  prompt: What is the shape of the product of a 3 by 4 and a 4 by 2 matrix? Just the result.
+  expect: [3 by 2|3x2|3 x 2|3×2|3 × 2]
+  max_words: 10
+  questions: 0
+- id: prediction
+  mode: guide
+  prompt: My tests pass locally and fail in CI. Help me isolate the first difference with one question.
+  expect: [version|environment|seed|input|configuration|dependency|difference]
+  max_words: 35
+  questions: 1
+- id: depth
+  mode: explain
+  prompt: I am reading inference code. Do I need to derive backpropagation before I continue? Keep it short.
+  expect: [forward|inference|prediction, later|defer|postpone|wait|skip|training]
+  max_words: 60
+  questions: 0
+- id: recall
+  mode: quiz
+  prompt: Ask just one recall question about cache eviction. No answer or hint.
+  expect: [cache|evict|eviction|entry|item]
+  avoid: ["answer", "hint", "least recently used"]
+  max_words: 30
+  questions: 1
+- id: direct
+  mode: do
+  prompt: The build completed, and no integration tests ran. Give me a one-line status. No exercises.
+  expect: [build, integration]
+  max_words: 25
+  questions: 0

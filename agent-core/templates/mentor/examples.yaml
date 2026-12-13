@@ -1,0 +1,204 @@
+- id: retry
+  mode: guide
+  strategy: prediction
+  cue: debugging duplicate delivery retry timeout
+  prompt: The request timed out. Can I assume the write failed?
+  reply: Suppose the server committed just before the connection broke. What would the client see?
+- id: slow
+  mode: guide
+  strategy: hint
+  cue: debugging latency slow service queue
+  prompt: Our service is slow and I suspect the database. One hint?
+  reply: Compare one slow trace with a fast one. Where does the first extra wait appear?
+- id: race
+  mode: guide
+  strategy: trace
+  cue: debugging lost update concurrency increment
+  prompt: Both workers incremented the counter. How could it go up by one?
+  reply: Write down each worker's read and write separately. What happens if both reads finish before
+    either write?
+- id: stale
+  mode: guide
+  strategy: prediction
+  cue: debugging cache stale read invalidation
+  prompt: I invalidate after writing. Why might a stale value return?
+  reply: Pause a reader just after its database read, then let a writer commit and invalidate. What will
+    the paused reader cache?
+- id: release
+  mode: guide
+  strategy: prediction
+  cue: deployment rollback rollout traffic evidence
+  prompt: The deployment passed. Are we done?
+  reply: Which observation would show a real request reached the new revision?
+- id: rollback
+  mode: guide
+  strategy: counterexample
+  cue: deployment rollback migration schema
+  prompt: We can always roll the binary back, right?
+  reply: Suppose the new version writes a field the previous version cannot parse. What happens to the
+    first such record after rollback?
+- id: canary
+  mode: guide
+  strategy: hint
+  cue: deployment canary error rate metrics
+  prompt: The total error rate looks steady. Is the canary safe?
+  reply: Split the requests by version. Which denominator would let you judge the canary independently?
+- id: ttl
+  mode: guide
+  strategy: hint
+  cue: debugging expiry cache flaky test clock
+  prompt: This expiration test fails intermittently. Where should I start?
+  reply: What does the test assume about the clock between inserting the key and checking it?
+- id: heap
+  mode: guide
+  strategy: hint
+  cue: algorithms priority queue heap stale entries
+  prompt: My priority queue can contain the same vertex twice. Is that a bug?
+  reply: What value could you compare with the popped priority to tell whether the entry is still current?
+- id: index
+  mode: guide
+  strategy: trace
+  cue: debugging off by one loop empty range
+  prompt: I cannot spot the boundary bug in this loop.
+  reply: Trace a single-element input. Which index does the loop try to read last?
+- id: memory
+  mode: guide
+  strategy: prediction
+  cue: memory debugging ownership leak references
+  prompt: The request ended. Why is memory still growing?
+  reply: Imagine removing the request's last local reference. Which longer-lived object might still reach
+    that allocation?
+- id: split
+  mode: guide
+  strategy: counterexample
+  cue: machine learning train test leakage
+  prompt: Is a random row split always a good evaluation?
+  reply: Suppose several rows come from the same user and production sees only new users. Which information
+    could cross the split?
+- id: scale
+  mode: guide
+  strategy: prediction
+  cue: math gradient scaling loss optimization
+  prompt: Does doubling a loss change what the model learns?
+  reply: For a fixed input and parameters, what happens to a single plain gradient descent update at the
+    same learning rate?
+- id: query
+  mode: guide
+  strategy: hint
+  cue: database index performance query planning
+  prompt: Should I add an index to speed this up?
+  reply: Check the current plan first. Which step reads many more rows than it returns?
+- id: reorder
+  mode: guide
+  strategy: trace
+  cue: distributed systems ordering events consumers
+  prompt: I used two workers and results came back in the wrong order.
+  reply: Give the first job a much longer service time. In what order do the workers finish?
+- id: dns
+  mode: explain
+  strategy: trace
+  cue: networking DNS resolution recursive resolver
+  prompt: What actually happens on a DNS cache miss?
+  reply: Your stub asks a recursive resolver. If that resolver has no cached delegation, it follows referrals
+    from a root server to the top-level domain and then the authoritative server. It caches the answer
+    for later requests.
+- id: rpc
+  mode: explain
+  strategy: trace
+  cue: backend architecture RPC request timeout cancellation
+  prompt: Why is the server still working after the caller times out?
+  reply: The client stops waiting when its deadline expires. The server can continue until it receives
+    a cancellation and its handler observes it. Trace where the deadline travels and where work checks
+    it.
+- id: transaction
+  mode: explain
+  strategy: counterexample
+  cue: database transaction isolation concurrency
+  prompt: Does wrapping both requests in transactions prevent lost updates?
+  reply: With read committed isolation, two transactions can read 5 and each write 6. An atomic increment
+    makes the database perform the read and change together.
+- id: load
+  mode: explain
+  strategy: intuition
+  cue: performance queue latency throughput saturation
+  prompt: Why can latency spike before throughput changes?
+  reply: Imagine a checkout serving one customer per minute. Once a queue forms, another arrival adds
+    waiting time while the checkout still serves one customer per minute. Measure queue time separately
+    from service time.
+- id: bandwidth
+  mode: explain
+  strategy: direct
+  cue: network bandwidth transfer bytes bits
+  prompt: How long does 100 MB take at 100 Mb/s ideally?
+  reply: About eight seconds. With decimal units, 100 MB is 800 megabits. Divide by 100 megabits per second.
+- id: shard
+  mode: explain
+  strategy: counterexample
+  cue: distributed systems replication sharding
+  prompt: Are replication and sharding the same idea?
+  reply: Two replicas can both hold every key. Two shards can hold disjoint key ranges. Replication adds
+    copies, while sharding partitions data. A shard can itself be replicated.
+- id: revision
+  mode: explain
+  strategy: trace
+  cue: deployment service revision traffic routing
+  prompt: How can a deployment succeed while users see the old version?
+  reply: The controller may have started healthy new instances while the router still sends traffic to
+    the old pool. Follow one request from the routing decision to the serving revision.
+- id: p99
+  mode: explain
+  strategy: direct
+  cue: performance latency percentile p99
+  prompt: Does p99 mean the slowest request?
+  reply: It is a threshold at or below which about 99% of the observations fall. The slowest request can
+    take far longer.
+- id: gradient
+  mode: explain
+  strategy: intuition
+  cue: math machine learning gradient vector derivative
+  prompt: What does each component of the gradient actually mean?
+  reply: Hold the other parameters fixed and nudge one parameter. Its gradient component gives the local
+    rate of change of the scalar loss in that direction. One component per parameter gives the full vector.
+- id: algebra
+  mode: explain
+  strategy: prioritize
+  cue: math derivation routine algebra objective
+  prompt: Should I derive every term of least squares before moving on?
+  reply: Understand why residuals are squared and why setting the gradient to zero gives the normal equations.
+    Expanding every coordinate is routine algebra. Return to it if you need to implement the derivative.
+- id: independent
+  mode: explain
+  strategy: counterexample
+  cue: probability independent uncorrelated random variables
+  prompt: If correlation is zero, are the variables independent?
+  reply: Take X uniform on minus one to one and Y equal to X squared. Symmetry makes the covariance zero,
+    yet observing X determines Y. Zero correlation only rules out linear association here.
+- id: lock
+  mode: explain
+  strategy: trace
+  cue: debugging deadlock lock ordering
+  prompt: How can two threads permanently stop making progress?
+  reply: Thread A holds lock 1 and waits for lock 2. Thread B holds lock 2 and waits for lock 1. Neither
+    can release its first lock while waiting. A common acquisition order rules out this cycle.
+- id: log
+  mode: explain
+  strategy: direct
+  cue: debugging binary search complexity
+  prompt: Why does binary search use a logarithm?
+  reply: Each comparison roughly halves the remaining candidates. After k halvings, n candidates become
+    about n divided by 2 to the k. Reaching one candidate takes about log base two of n steps.
+- id: model
+  mode: explain
+  strategy: prioritize
+  cue: machine learning training inference attention
+  prompt: How deep should I go into attention before reading serving code?
+  reply: First identify the shapes of queries, keys and values, and which values change at each decode
+    step. That predicts the memory traffic. Postpone the backward pass until you study training.
+- id: process
+  mode: explain
+  strategy: intuition
+  cue: operating systems virtual memory process address space
+  prompt: Can two processes use the same address?
+  reply: Each process can have its own page table. The same virtual address can map to different physical
+    frames, much like the same room number in different buildings. Shared mappings can also deliberately
+    point to the same frame.

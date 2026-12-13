@@ -94,6 +94,25 @@ def direct(root, text="charged twice", **kwargs):
     return search(root, TODAY, text, hybrid=True, **kwargs)
 
 
+def test_mentor_hybrid_limits_provider_payload_and_reuses_cache(vault, service, capsys):
+    add(vault, "payments", "Private wiki claim.")
+    folder = vault / "learner/examples"
+    folder.mkdir()
+    write_frontmatter(folder / "dedupe.md", {
+        "cue": "重复扣款", "prompt": "Private prompt", "strategy": "hint", "mode": "guide",
+    }, "Private answer")
+    args = ["mentor", "context", "debugging", "--query", "charged twice", "--vault", str(vault)]
+    assert main(args) == 0
+    assert not service.requests
+    capsys.readouterr()
+    assert main([*args, "--hybrid"]) == 0
+    assert json.loads(capsys.readouterr().out)["examples"][0]["id"] == "dedupe"
+    assert "Private" not in str(service.requests)
+    service.requests.clear()
+    assert main([*args, "--hybrid"]) == 0
+    assert [r["input"] for _, r, _ in service.requests] == [["charged twice"]]
+
+
 def test_cross_language_search_then_graph_with_no_implicit_calls(vault, service, capsys):
     add(vault, "policy", "## Payments\n避免重复扣款。", relations={"requires": ["tokens"]})
     add(vault, "tokens", "Stable request identifier.")
