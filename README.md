@@ -50,7 +50,36 @@ reverse lookup on `inventory` will now find `checkout`. Existing `[[links]]`,
 - Both commands support `--json`. By default they check freshness on each read and return only sourced or confirmed pages. `--all` also includes stale, retired and unsourced pages for review. Open the primary source for consequential decisions.
 - Before ingesting a revised document, run `neumann search --source "https://example.org/runbook" --all` to find pages citing that exact resource. Compare their claims and revisions, then update the relevant drafts. URL changes require a live check by the agent.
 
-Search needs Python with SQLite FTS5. Each query checks wiki file hashes and refreshes changed entries locally. The disposable cache contains wiki text and stays in the vault's Git directory. Vaults without a local Git directory use memory. Keep work caches on approved storage. Only published wiki pages are indexed. Drafts, task notes, learner records and raw files stay out. Use `neumann reindex` to rebuild. Search makes no network or model calls.
+Search needs Python with SQLite FTS5. Each query checks wiki file hashes and refreshes changed entries locally. The disposable cache contains wiki text and stays in the vault's Git directory. Vaults without a local Git directory use memory. Keep work caches on approved storage. Only published wiki pages are indexed. Drafts, task notes, learner records and raw files stay out. Use `neumann reindex` to rebuild. Plain search makes no network or model calls.
+
+## Optional semantic search
+
+If a note says “避免重复扣款” and you ask “charged twice”, add a multilingual
+embedding model to search by meaning as well as literal terms. For a personal
+vault with [Ollama](https://ollama.com/library/qwen3-embedding) running locally,
+pull the model with `ollama pull qwen3-embedding:0.6b`. Add this table to
+your user configuration at `~/.config/neumann/config.toml`, substituting
+the path shown by `neumann status --brief`.
+
+```toml
+[embeddings]
+vault = "~/my-vault"
+deployment = "personal"
+endpoint = "http://127.0.0.1:11434/api/embed"
+model = "qwen3-embedding:0.6b"
+```
+
+```bash
+neumann embed                               # optional initial indexing
+neumann search "charged twice" --hybrid --related 3
+neumann search "charged twice" --hybrid --json
+```
+
+Both `embed` and `--hybrid` send missing or changed wiki sections to the
+configured endpoint. Hybrid search also sends the query. Plain search remains
+offline. A provider failure produces a warning on stderr and leaves keyword and
+graph retrieval available. Read the [setup and data flow guide](agent-core/docs/semantic-search.md)
+before using a work vault or a remote provider.
 
 ## From engineering tasks to study suggestions
 

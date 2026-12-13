@@ -12,9 +12,10 @@ from tempfile import TemporaryDirectory
 from neumann.errors import GitError, WorkflowError
 from neumann.freshness import DependencyGraph
 from neumann.page import Page
+from neumann.sections import digest as section_digest, sections
 from neumann.vaultgit import is_repo, uncommitted_wiki
 
-VERSION = 1
+VERSION = 2
 
 # FTS5 unicode61 treats a continuous run of Han characters as a single word.
 # Separate the characters in the index and query them as a phrase, so a short
@@ -41,7 +42,7 @@ def _edges(page: Page):
 
 def _reset(db: sqlite3.Connection) -> None:
     # Keep DDL in the same transaction as indexing, including on a failed rebuild.
-    for table in ("docs", "pages", "edges", "sources"):
+    for table in ("docs", "pages", "edges", "sources", "sections", "embeddings"):
         db.execute(f"DROP TABLE IF EXISTS {table}")
     db.execute("CREATE TABLE pages (rowid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, digest BLOB NOT NULL)")
     db.execute("CREATE VIRTUAL TABLE docs USING fts5(page_id, title, tags, summary, body)")
@@ -49,6 +50,9 @@ def _reset(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX inbound ON edges(dst)")
     db.execute("CREATE TABLE sources (id TEXT, resource TEXT, PRIMARY KEY(id,resource))")
     db.execute("CREATE INDEX by_resource ON sources(resource)")
+    db.execute("CREATE TABLE sections (page TEXT, ordinal INTEGER, digest BLOB, PRIMARY KEY(page,ordinal))")
+    db.execute("CREATE INDEX by_digest ON sections(digest)")
+    db.execute("CREATE TABLE embeddings (digest BLOB PRIMARY KEY, space TEXT NOT NULL, vector BLOB NOT NULL)")
     db.execute(f"PRAGMA user_version={VERSION}")
 
 
@@ -63,8 +67,11 @@ def _sync(db: sqlite3.Connection, graph: DependencyGraph) -> None:
         db.execute("DELETE FROM pages WHERE id=?", (name,))
         db.execute("DELETE FROM edges WHERE src=?", (name,))
         db.execute("DELETE FROM sources WHERE id=?", (name,))
+        db.execute("DELETE FROM sections WHERE page=?", (name,))
 
-    for name in old.keys() - graph.paths.keys():
+    deleted = old.keys() - graph.paths.keys()
+    changed = bool(deleted)
+    for name in deleted:
         remove(name)
     for name, paths in graph.paths.items():
         if len(paths) != 1:
@@ -77,6 +84,7 @@ def _sync(db: sqlite3.Connection, graph: DependencyGraph) -> None:
             if old[name][1] == digest:
                 continue
             remove(name)
+        changed = True
         page = graph.page(name)
         if page.status == "draft":
             continue
@@ -86,6 +94,12 @@ def _sync(db: sqlite3.Connection, graph: DependencyGraph) -> None:
                    (rowid, *map(tokenize, fields)))
         db.executemany("INSERT INTO edges VALUES (?,?,?)", ((name, k, t) for k, t in _edges(page)))
         db.executemany("INSERT INTO sources VALUES (?,?)", ((name, r) for r in {s.resource for s in page.sources}))
+        if page.sources and not page.superseded_by and page.status == "stable":
+            db.executemany("INSERT INTO sections VALUES (?,?,?)",
+                           ((name, i, section_digest(text)) for i, text in enumerate(sections(page))))
+    # Preserve vectors across section moves, re-verifications and unrelated edits.
+    if changed:
+        db.execute("DELETE FROM embeddings WHERE digest NOT IN (SELECT digest FROM sections)")
     db.commit()
 
 

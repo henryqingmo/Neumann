@@ -18,11 +18,12 @@ from pathlib import Path
 
 import yaml
 
+from neumann.embeddings import EmbeddingError
 from neumann.freshness import DependencyGraph, check_freshness
 from neumann.gaps import Gap, learning_gaps
 from neumann.lint import lint_vault
 from neumann.page import load_page
-from neumann.retrieval import EDGE_KINDS, rebuild_index, related_pages, search
+from neumann.retrieval import EDGE_KINDS, embed_sections, rebuild_index, related_pages, search
 from neumann.skills import check_skill, default_skill_dirs, link_skills, promote_skill, skills_source
 from neumann.trust import derive_trust
 from neumann.vault import (
@@ -70,6 +71,8 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     retrieval.add_argument("--json", action="store_true", help="machine-readable results with paths")
     p = sub.add_parser("search", parents=[retrieval], help="search published wiki text or a source pointer")
     p.add_argument("query", nargs="?", help="literal search terms")
+    p.add_argument("--hybrid", action="store_true",
+                   help="send the query and changed wiki sections to the configured encoder and fuse results")
     p.add_argument("--source", help="exact source resource, such as a document URL")
     p.add_argument("--limit", type=_limit, default=8, help="maximum direct hits (default 8)")
     p.add_argument("--related", type=_limit, default=0, metavar="N", help="append up to N one-hop neighbors")
@@ -80,6 +83,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--depth", type=int, choices=[1, 2, 3], default=1)
     p.add_argument("--limit", type=_limit, default=20, help="maximum distinct neighbors (default 20)")
     sub.add_parser("reindex", parents=[vault], help="rebuild the local wiki search index from Markdown")
+    sub.add_parser("embed", parents=[vault], help="send missing wiki sections to the configured encoder")
     p = sub.add_parser("deps", parents=[vault], help="show prerequisites and all pages affected by a change")
     p.add_argument("page")
     p.add_argument("--json", action="store_true")
@@ -180,6 +184,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "search": _retrieve,
         "related": _retrieve,
         "reindex": _retrieve,
+        "embed": _retrieve,
         "status": _status,
         "deps": _deps,
         "check": _check,
@@ -251,22 +256,33 @@ def _read(args, root: Path, today: date, confirm) -> int:
 
 
 def _retrieve(args, root: Path, today: date, confirm) -> int:
+    if args.command == "embed":
+        print(f"{embed_sections(root, today)} new section embedding(s)")
+        return 0
     if args.command == "reindex":
         print(f"{rebuild_index(root, today)} page(s) indexed")
         return 0
     if args.command == "search":
-        hits = search(root, today, args.query, source=args.source, limit=args.limit,
-                      related=args.related, include_all=args.all)
+        options = dict(source=args.source, limit=args.limit, related=args.related, include_all=args.all)
+        try:
+            hits = search(root, today, args.query, hybrid=args.hybrid, **options)
+        except EmbeddingError as exc:
+            print(f"neumann: {exc}. Using keyword search only.", file=sys.stderr)
+            hits = search(root, today, args.query, **options)
     else:
         hits = related_pages(root, today, args.page, direction=args.direction, relation=args.relation,
                              depth=args.depth, limit=args.limit, include_all=args.all)
     if args.json:
-        print(json.dumps([asdict(hit) for hit in hits], ensure_ascii=False))
+        print(json.dumps([{k: v for k, v in asdict(hit).items() if v is not None} for hit in hits],
+                         ensure_ascii=False))
         return 0
     if not hits:
         print("No matching pages." if args.all else "No current, sourced matches. Try --all to inspect other pages.")
     for hit in hits:
         print(f"{hit.id} [{hit.type}, {hit.trust.value}] {hit.title}")
+        if hit.semantic_rank:
+            print(f"  semantic rank {hit.semantic_rank}, cosine {hit.cosine:.3f}"
+                  + (f", keyword rank {hit.keyword_rank}" if hit.keyword_rank else ""))
         for edge in hit.path:
             print(f"  {edge.source} --{edge.kind}--> {edge.target}")
         print(f"  {hit.summary}")
