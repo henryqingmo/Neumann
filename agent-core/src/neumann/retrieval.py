@@ -9,10 +9,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from neumann.embeddings import configured_encoder
 from neumann.errors import WorkflowError
 from neumann.freshness import DependencyGraph, check_freshness
 from neumann.index import SEPARATOR, open_index, tokenize
 from neumann.page import RELATIONS
+from neumann.semantic import rank_sections, semantic_snippet, sync_vectors
 from neumann.trust import Trust, derive_trust
 from neumann.vault import load_config
 
@@ -35,6 +37,9 @@ class Hit:
     trust: Trust
     snippet: str = ""
     path: list[Edge] = field(default_factory=list)
+    keyword_rank: int | None = None
+    semantic_rank: int | None = None
+    cosine: float | None = None
 
 
 def _expression(query: str) -> str:
@@ -113,10 +118,50 @@ def _walk(db, graph, seeds, *, include_all, limit, depth=1, direction="both", re
     return found
 
 
+def _hybrid(db, graph, query, source, limit, include_all):
+    # Validate the query before sending any text. Finish the keyword cursor
+    # before the embedding pass writes new batches to the same database.
+    keywords = list(_candidates(db, query, source))
+    semantic = rank_sections(db, graph, configured_encoder(graph.config), query, source)
+    eligible = {}
+    window = max(50, limit)
+    for is_vector, rows in ((False, keywords), (True, semantic)):
+        rank = 0
+        for name, *details in rows:
+            if name not in eligible:
+                eligible[name] = _hit(graph, name, include_all)
+            hit = eligible[name]
+            if hit is None:
+                continue
+            rank += 1
+            if is_vector:
+                score, ordinal, key = details
+                hit.semantic_rank, hit.cosine = rank, score
+                hit.snippet = semantic_snippet(graph, name, ordinal, key)
+            else:
+                hit.keyword_rank = rank
+                hit.snippet = " ".join(details[0].replace(SEPARATOR, "").split())[:320]
+            if rank == window:
+                break
+
+    exact = query.strip().casefold()
+
+    def order(hit):
+        # Reciprocal rank fusion, with exact names protected for identifier lookup.
+        score = sum(1 / (60 + rank) for rank in (hit.keyword_rank, hit.semantic_rank) if rank)
+        return (hit.id.casefold() != exact, hit.title.casefold() != exact, -score,
+                hit.keyword_rank or window + 1, hit.id)
+
+    return sorted((hit for hit in eligible.values() if hit), key=order)[:limit]
+
+
 def search(root: Path, today: date, query: str | None, *, source: str | None = None,
-           limit: int = 8, related: int = 0, include_all: bool = False) -> list[Hit]:
+           limit: int = 8, related: int = 0, include_all: bool = False, hybrid: bool = False) -> list[Hit]:
     graph = DependencyGraph(load_config(root), today)
     with open_index(graph) as db:
+        if hybrid and query is not None:
+            hits = _hybrid(db, graph, query, source, limit, include_all)
+            return hits + _walk(db, graph, hits, include_all=include_all, limit=related)
         hits = []
         for name, snippet in _candidates(db, query, source):
             hit = _hit(graph, name, include_all)
@@ -126,6 +171,12 @@ def search(root: Path, today: date, query: str | None, *, source: str | None = N
                 if len(hits) == limit:
                     break
         return hits + _walk(db, graph, hits, include_all=include_all, limit=related)
+
+
+def embed_sections(root: Path, today: date) -> int:
+    graph = DependencyGraph(load_config(root), today)
+    with open_index(graph) as db:
+        return sync_vectors(db, graph, configured_encoder(graph.config))
 
 
 def related_pages(root: Path, today: date, page: str, *, direction: str = "both",

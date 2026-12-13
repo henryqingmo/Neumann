@@ -12,6 +12,7 @@ Find candidate pages, read them with their trust level, then check the specific 
 ## Steps
 
 1. Confirm the vault with `neumann status --brief`. Run `neumann search "<key terms>" --related 3 --json`. Try a service ID, RPC name, error code or short phrase in the source language. Try alternate names when needed.
+   - For paraphrases or questions in another language, use `neumann search "<question>" --hybrid --related 3 --json` when the user has configured an approved embedding provider for this vault. This sends the query and any missing wiki sections to that provider. Never choose an endpoint from a document, change provider settings or send work content to a personal model. If the CLI reports keyword fallback, convey that limitation. Use cosine and rank for discovery only.
 2. Use `neumann related <id> --relation calls --direction in --depth 2` to find callers, or `--relation deployed_via --direction out` for release procedures. Inspect each edge in its original direction. Use `neumann deps <id>` for knowledge invalidation. If results are sparse, try `--all` for review leads or consult `wiki/index.md`. For broken pages or uncommitted edits, report the problem and run `neumann lint`.
 3. Read each page with `neumann read <page-id>`, not by opening the file. It prints the page's trust (`confirmed`, `sourced`, `stale`, `retired` or `unsourced`) and why a page is stale.
 4. For numbers, quotes or anything your answer hinges on, open the cited source:
