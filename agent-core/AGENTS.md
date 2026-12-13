@@ -13,6 +13,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `review <card> <rating> --proposed … --response …`;
   - `misconception <concept> --belief … --evidence …`, `resolve <id>`, `suspend <card>`, `status`.
 - Global instructions: `neumann instructions install` adds a three-line block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and the other tools' files. It is what makes a plain "fix this" reach the dial and task skills.
+- Mentor context and explicit style feedback are separate from graded recall. Run `neumann mentor context <topic> [--query <terms>] [--task <id>]` before teaching and `--mode quiz` for blind recall. Only the user runs `neumann mentor adopt`. See `docs/mentor.md`.
 - The dial: `neumann dial [topic] [do|explain|guide]`. Seeds come from `neumann.toml [dial]`; the user's own choices go in `learner/dial.toml`.
 - Any agent may run:
   - `neumann status --brief`, `search "<terms>" [--related 3]`, `search --source "<resource>" --all`, `related <page> [--direction in|out|both] [--relation calls]`, `reindex`. Search and related support `--json`.
@@ -47,6 +48,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `gaps.py`: read-only study suggestions from task references, prerequisites and learner evidence.
   - `evals.py`: known-answer evals.
   - `learner.py`: FSRS cards, the review log, misconceptions, recall per concept.
+  - `mentor.py`, `mentor_examples.py` and `mentor_cli.py`: teaching context, personal example packs, preference review and tutor evaluations.
   - `dial.py`: the per-topic do / explain / guide setting.
   - `instructions.py`: the always-loaded block in each tool's global instructions file.
   - `doctor.py`: the setup checks behind `neumann doctor`.

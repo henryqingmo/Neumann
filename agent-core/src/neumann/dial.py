@@ -1,7 +1,7 @@
 """The per-topic dial: how much the agent does for you versus teaches you.
 
 - do:      do the work, then summarise.
-- explain: do the work, explain decisions as you go, then ask 1-3 comprehension questions.
+- explain: do the work, explain decisions as you go, then ask one question after substantial work.
 - guide:   ask for the user's hypothesis or plan first, give hints, let them write it.
 
 Seeds come from the vault's neumann.toml [dial] table; the user's own choices live in

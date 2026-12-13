@@ -144,6 +144,23 @@ approved local files with offline dependencies. The agent removes temporary
 media under `.git/neumann-video/` after review and cites a versioned work URL.
 If running the helper manually, remove the reported work directory after use.
 
+## Personalize the Mentor
+
+Try “Help me debug this. Give me one hint and let me predict the result.”
+The Mentor loads the dial and teaching profile, selects up to two examples,
+and checks relevant learner and wiki evidence. Quiz prompts stay blind.
+The built-in profile and 30 examples work in existing vaults.
+
+```sh
+neumann mentor init
+neumann mentor context debugging --query "stale cache" --mode guide
+neumann mentor review
+```
+
+Explicit feedback from several sessions can suggest a style change. Only
+you approve a lasting change. See the [Mentor guide](agent-core/docs/mentor.md)
+for private example packs, optional semantic matching and tutor evaluations.
+
 ## From engineering tasks to study suggestions
 
 Link relevant topics in task notes with `[[checkout]]`. Under **Open questions** or **Learning gaps**, use one bullet per question and mark resolved items with `- [x]`. For example, a task investigating duplicate orders might ask when `[[retry-policy]]` permits another attempt.

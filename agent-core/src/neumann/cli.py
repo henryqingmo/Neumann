@@ -35,7 +35,7 @@ from neumann.vault import (
     resolve_vault,
     user_config,
 )
-from neumann import dial, learner
+from neumann import dial, learner, mentor_cli
 from neumann.doctor import run_checks
 from neumann.evals import grade, load_questions, record, render_prompt
 from neumann.instructions import default_instruction_files, install_instructions
@@ -155,6 +155,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     q.add_argument("--task", help="limit to one task ID from task list")
     q.add_argument("--json", action="store_true")
     learn.add_parser("status", parents=[vault], help="recall per concept, from graded reviews")
+    mentor_cli.register(sub, vault)
     p = sub.add_parser("dial", parents=[vault], help="per-topic do / explain / guide setting")
     p.add_argument("topic", nargs="?", help="a wiki page id or a short topic such as debugging")
     p.add_argument("setting", nargs="?", choices=["do", "explain", "guide"])
@@ -202,6 +203,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         "eval": _eval,
         "learn": _learn,
         "dial": _dial,
+        "mentor": mentor_cli.run,
         "skills": _skill_drafts,
         "doctor": _doctor,
     }[args.command]

@@ -16,7 +16,7 @@ BLOCK_START = "<!-- neumann:start (managed by `neumann instructions install`; ed
 BLOCK_END = "<!-- neumann:end -->"
 BODY = """\
 ## Neumann
-I keep a Neumann vault (`neumann status` shows where). Before engineering work or explanations, run `neumann dial <topic>` and follow neumann-teach. Use neumann-task for non-trivial assignments, including deployments and rollbacks. If your tool doesn't load skills itself, read `~/.agents/skills/<name>/SKILL.md`.
+I keep a Neumann vault (`neumann status` shows where). Before engineering work or explanations, follow neumann-teach and load `neumann mentor context <topic>` (includes `neumann dial <topic>`). Use neumann-task for non-trivial assignments, including deployments and rollbacks. If your tool doesn't load skills itself, read `~/.agents/skills/<name>/SKILL.md`.
 Never edit the vault's `wiki/` directly: new knowledge goes to `drafts/`, and only I promote or verify."""
 MANAGED_BLOCK = f"{BLOCK_START}\n{BODY}\n{BLOCK_END}"
 

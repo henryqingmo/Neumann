@@ -11,6 +11,8 @@ The learner model measures what the user actually remembers, from graded answers
 
 ## A session
 
+Load `neumann mentor context <topic> --mode quiz` for the profile. Use `review` if no topic has been chosen. Keep the first prompt blind. Never load examples, feedback records or answers before the user responds. The profile shapes feedback after recall. It cannot change grading, skip stale-card checks or authorize record creation.
+
 1. `neumann learn due` lists current due cards (questions only). If cards need a knowledge check, use `neumann learn stale` to list them. Ask the user to check the current source and run `neumann learn revalidate <card>` themselves only if the answer still holds. Otherwise suspend and replace the card. Never grade a held card.
 2. Ask **one** question at a time, and only the question. Then stop and wait: an answer seen alongside other questions isn't recall.
 3. When the user answers, run `neumann learn show <card>` for the expected answer. Propose a rating with a one-line reason: `again`, `hard`, `good` or `easy`. If the answer is borderline, ask the user to rate it themselves.
