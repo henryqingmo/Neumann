@@ -16,6 +16,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
 - The dial: `neumann dial [topic] [do|explain|guide]`. Seeds come from `neumann.toml [dial]`; the user's own choices go in `learner/dial.toml`.
 - Any agent may run:
   - `neumann status --brief`, `search "<terms>" [--related 3]`, `search --source "<resource>" --all`, `related <page> [--direction in|out|both] [--relation calls]`, `reindex`. Search and related support `--json`.
+  - When the user has configured an approved provider for this vault, `neumann embed` and `neumann search "<terms>" --hybrid` delegate embedding to the query skill. See `docs/semantic-search.md`.
   - `neumann status`, `lint [--json]`, `read <page>`, `check [drafts…]`, `cite <url | raw/file | repo://…>`, `schema`;
   - `task start "<title>"`, `task list` and `task finish <id> [--blocked]` (includes study suggestions);
   - `learn gaps [--task <id>] [--json]` and `deps <page> [--json]`;
@@ -34,6 +35,7 @@ Shared code for Neumann, used by both the personal and the work deployment. It h
   - `lint.py`: vault-wide rules.
   - `freshness.py`: git, hash and transitive dependency checks. Only `depends_on` declares prerequisites.
   - `index.py` and `retrieval.py`: disposable SQLite FTS5 and relationship indexes. Recheck trust on every retrieval. Bump the cache version when the indexed representation changes.
+  - `sections.py`, `embeddings.py` and `semantic.py`: Markdown splitting, the opt-in query skill bridge and cosine search. Keep all provider HTTP code in `skills/neumann-query/scripts/embed.py`.
   - `trust.py`: derived trust.
   - `workflow.py`: check, promote, verify, cite.
   - `vault.py`: layout, settings, finding the vault.
