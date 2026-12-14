@@ -123,7 +123,9 @@ verified deck path. Use `--refresh` for a different decision on a cached source.
 The agent can check a storyboard, probe individual times, or sample a short
 window. Remote frame probes need a seekable HTTPS MP4 from a supported platform
 CDN. A temporary loopback relay meters byte ranges and refuses whole-file
-responses. Stream URLs stay in memory. Probe failures appear in `history`.
+responses. For Bilibili, it splits each seek into requests of at most
+512 KiB, capped by the remaining inspection budget. Stream URLs stay in
+memory. Probe failures appear in `history`.
 Timing and byte counts are for inspected media and documents, excluding
 metadata, transcript and full media downloads. Frame limits count probes
 separately from the chosen final timestamps. Previously fetched HD frames

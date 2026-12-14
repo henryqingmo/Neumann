@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import threading
 import time
@@ -16,6 +17,8 @@ import local_media
 from local_media import MediaError
 
 CDNS = ("googlevideo.com", "ytimg.com", "bilivideo.com", "bilivideo.cn", "biliimg.com", "hdslb.com")
+# FFmpeg often seeks again after reading only the MP4 index or one keyframe.
+BILIBILI_PROBE_CHUNK = 512 * 1024
 
 
 class Budget:
@@ -30,12 +33,15 @@ class Budget:
             raise MediaError("inspection time budget exhausted")
         return left
 
-    def read(self, stream, maximum):
+    def remaining(self):
         self.timeout()
         available = self.limit - self.spent["bytes"]
         if available <= 0:
             raise MediaError("inspection byte budget exhausted")
-        chunk = stream.read(min(available, maximum))
+        return available
+
+    def read(self, stream, maximum):
+        chunk = stream.read(min(self.remaining(), maximum))
         self.spent["bytes"] += len(chunk)
         return chunk
 
@@ -58,14 +64,20 @@ class PublicConnection(HTTPSConnection):
         raise MediaError("resource unreachable")
 
 
-@contextmanager
-def request(url, budget, *, byte_range=None, document=False):
+def supported(url, *, document=False):
     parts = urlsplit(url)
     host = parts.hostname or ""
-    if (parts.scheme != "https" or parts.username is not None or parts.port not in (443, None)
-            or not re.fullmatch(r"[a-z0-9.-]+", host)
-            or not document and not any(host == h or host.endswith("." + h) for h in CDNS)):
+    return (parts.scheme == "https" and parts.username is None and parts.port in (443, None)
+            and re.fullmatch(r"[a-z0-9.-]+", host) is not None
+            and (document or any(host == h or host.endswith("." + h) for h in CDNS)))
+
+
+@contextmanager
+def request(url, budget, *, byte_range=None, document=False):
+    if not supported(url, document=document):
         raise MediaError("unsupported resource location")
+    parts = urlsplit(url)
+    host = parts.hostname
     headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
     if "bilivideo" in host:
         headers["Referer"] = "https://www.bilibili.com/"
@@ -101,45 +113,81 @@ def download(url, budget, *, document=False):
 
 
 @contextmanager
-def range_source(url, budget):
+def range_source(url, budget, *, chunk_size=None):
     """Give FFmpeg a short-lived local URL. Only relay partial reads of one fixed MP4."""
     token = "/" + secrets.token_hex(20)
     errors = []
+    known_size = None
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            wanted = self.headers.get("Range", "bytes=0-")
-            if self.path != token or not re.fullmatch(r"bytes=\d+-\d*", wanted):
+            wanted = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "bytes=0-"))
+            if self.path != token or not wanted:
                 self.send_error(400)
                 return
             try:
+                start = int(wanted[1])
+                end = int(wanted[2]) if wanted[2] else None
+                if (end is not None and end < start) or (known_size is not None and start >= known_size):
+                    self.send_error(416)
+                    return
+                self.relay(start, end)
+            except (OSError, ValueError, HTTPException, MediaError) as exc:
+                errors.append(str(exc) if isinstance(exc, MediaError) else "remote frame unavailable")
+                self.close_connection = True
+
+        def relay(self, start, end):
+            # Present one continuous response to FFmpeg, even across multiple CDN requests.
+            nonlocal known_size
+            initial = start
+            while end is None or start <= end:
+                limit = end
+                if chunk_size is not None:
+                    limit = start + min(chunk_size, budget.remaining()) - 1
+                    if end is not None:
+                        limit = min(limit, end)
+                    if known_size is not None:
+                        limit = min(limit, known_size - 1)
+                wanted = f"bytes={start}-{limit if limit is not None else ''}"
                 with request(url, budget, byte_range=wanted) as remote:
-                    content_range = remote.getheader("Content-Range", "")
-                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
-                    if not match or int(match[1]) != int(wanted[6:].split("-")[0]):
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", remote.getheader("Content-Range", ""))
+                    if not match:
                         raise MediaError("incorrect remote range")
-                    length = int(match[2]) - int(match[1]) + 1
-                    self.send_response(206)
-                    self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Content-Range", content_range)
-                    self.send_header("Content-Length", str(length))
-                    self.send_header("Content-Type", "video/mp4")
-                    self.end_headers()
-                    while length > 0:
-                        chunk = budget.read(remote, min(32768, length))
+                    first, last, size = map(int, match.groups())
+                    if (first != start or not first <= last < size or (limit is not None and last > limit)
+                            or (known_size is not None and known_size != size)):
+                        raise MediaError("incorrect remote range")
+                    if start == initial:
+                        if chunk_size is None:
+                            end = last
+                        else:
+                            known_size = size
+                            end = min(end, size - 1) if end is not None else size - 1
+                        self.send_response(206)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                        self.send_header("Content-Length", str(end - start + 1))
+                        self.send_header("Content-Type", "video/mp4")
+                        self.end_headers()
+                        self.connection.settimeout(min(1, budget.timeout()))
+                    while start <= last:
+                        # FFmpeg can open the new seek before closing the old connection.
+                        # Yield the single-threaded relay even if the old send buffer is full.
+                        pending, writable, _ = select.select(
+                            [self.server.socket], [self.connection], [], budget.timeout())
+                        if pending or not writable:
+                            return
+                        chunk = budget.read(remote, min(32768, last - start + 1))
                         if not chunk:
-                            break
+                            raise MediaError("incomplete remote range")
                         try:
                             self.wfile.write(chunk)
                         except OSError:
                             return  # FFmpeg seeks by closing this request.
-                        length -= len(chunk)
-            except (OSError, ValueError, HTTPException, MediaError) as exc:
-                errors.append(str(exc) if isinstance(exc, MediaError) else "remote frame unavailable")
-                self.close_connection = True
+                        start += len(chunk)
 
     with HTTPServer(("127.0.0.1", 0), Relay) as server:
         thread = threading.Thread(target=server.serve_forever, args=(.05,), daemon=True)
@@ -169,10 +217,13 @@ def capture(source, formats, times, folder, width, budget):
     else:
         candidates = [f for f in formats if f.get("ext") == "mp4" and f.get("protocol") == "https"
                       and f.get("vcodec") != "none" and f.get("url") and f.get("width")]
+        chunk_size = BILIBILI_PROBE_CHUNK if local_media.is_bilibili(source) else None
+        if chunk_size is not None:
+            candidates = [f for f in candidates if supported(f["url"])]
         if not candidates:
             raise MediaError("no seekable MP4 stream. Choose another source or acquisition plan")
         fmt = min(candidates, key=lambda f: (abs(f["width"]-width), f.get("acodec") != "none"))
-        stream = range_source(fmt["url"], budget)
+        stream = range_source(fmt["url"], budget, chunk_size=chunk_size)
     rows = []
     with stream as uri:
         for seconds in times:

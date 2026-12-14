@@ -251,36 +251,101 @@ def test_subtitle_first_without_media_or_secrets(vault, lecture, monkeypatch, ca
     assert cli(capsys, "evidence", 1)["cue_count"] == 3
 
 
-def test_range_relay_uses_ffmpeg_and_caps_bytes(vault, lecture, monkeypatch):
+def serve_ranges(monkeypatch, media):
     from contextlib import contextmanager
     from io import BytesIO
     import remote_frames as remote
-    from local_media import MediaError
-    media = lecture.read_bytes()
     requests = []
-
-    class Stream(BytesIO):
-        def getheader(self, name, default=None):
-            return f"bytes {self.start}-{len(media)-1}/{len(media)}"
 
     @contextmanager
     def serve(url, budget, *, byte_range):
-        assert url == "https://example.test/media"
+        assert url == "https://test.bilivideo.com/media"
         requests.append(byte_range)
-        start = int(byte_range.split("=")[1].split("-")[0])
-        data = Stream(media[start:])
-        data.start = start
+        first, last = byte_range.removeprefix("bytes=").split("-")
+        start = int(first)
+        end = min(int(last) if last else len(media)-1, len(media)-1)
+        data = BytesIO(media[start:end+1])
+        data.getheader = lambda *_: f"bytes {start}-{end}/{len(media)}"
         yield data
 
     monkeypatch.setattr(remote, "request", serve)
+    return requests
+
+
+@pytest.mark.parametrize("source", [URL, "https://www.bilibili.com/video/BV1ab411c7De?p=2"])
+def test_range_relay_uses_ffmpeg_and_caps_bytes(vault, lecture, monkeypatch, source):
+    import remote_frames as remote
+    from local_media import MediaError
+    requests = serve_ranges(monkeypatch, lecture.read_bytes())
+    monkeypatch.setattr(remote, "BILIBILI_PROBE_CHUNK", 4096)
     budget = remote.Budget({"max_download_mb": 1, "timeout_seconds": 10}, {"bytes": 0, "seconds": 0})
-    formats = [{"ext": "mp4", "protocol": "https", "url": "https://example.test/media", "width": 320}]
-    samples = remote.capture(URL, formats, [1, 3], vault, 512, budget)
+    formats = [{"ext": "mp4", "protocol": "https", "url": "https://test.bilivideo.com/media", "width": 320}]
+    if source != URL:
+        formats.insert(0, {**formats[0], "url": "https://unsupported.test/media", "width": 512})
+    samples = remote.capture(source, formats, [1, 3], vault, 512, budget)
     assert requests and all(r.startswith("bytes=") for r in requests)
+    if source == URL:
+        assert requests[0] == "bytes=0-"
+    else:
+        for header in requests:
+            start, end = map(int, header.removeprefix("bytes=").split("-"))
+            assert 0 < end - start + 1 <= 4096
     assert len({(vault / s["file"]).read_bytes() for s in samples}) == 2
     budget.spent["bytes"] = budget.limit
     with pytest.raises(MediaError, match="budget"):
-        remote.capture(URL, formats, [1], vault, 512, budget)
+        remote.capture(source, formats, [1], vault, 512, budget)
+
+
+def test_probe_relay_honors_requested_end_eof_and_remaining_bytes(vault, monkeypatch):
+    from http.client import HTTPConnection, IncompleteRead
+    from urllib.parse import urlsplit
+    import remote_frames as remote
+
+    data = bytes(range(32))
+    requests = serve_ranges(monkeypatch, data)
+    budget = remote.Budget({"max_download_mb": 1, "timeout_seconds": 10}, {"bytes": 0, "seconds": 0})
+    with remote.range_source("https://test.bilivideo.com/media", budget, chunk_size=8) as uri:
+        parts = urlsplit(uri)
+
+        def read(wanted):
+            with closing(HTTPConnection(parts.netloc, timeout=3)) as client:
+                client.request("GET", parts.path, headers={"Range": wanted})
+                with client.getresponse() as response:
+                    assert response.status == 206
+                    return response.read()
+
+        assert read("bytes=4-16") == data[4:17]
+        assert read("bytes=29-") == data[29:]
+        assert requests == ["bytes=4-11", "bytes=12-16", "bytes=29-31"]
+        assert budget.spent["bytes"] == 16
+        budget.spent["bytes"] = budget.limit - 3
+        with pytest.raises(IncompleteRead) as exc:
+            read("bytes=10-")
+        assert exc.value.partial == data[10:13]
+        assert requests[-1] == "bytes=10-12"
+        assert budget.spent["bytes"] == budget.limit
+
+
+def test_probe_relay_handles_seek_while_previous_response_is_unread(vault, monkeypatch):
+    from http.client import HTTPConnection
+    from urllib.parse import urlsplit
+    import remote_frames as remote
+
+    media = bytes(16 * 1024 * 1024) + b"tail"
+    requests = serve_ranges(monkeypatch, media)
+    budget = remote.Budget({"max_download_mb": 10, "timeout_seconds": 10}, {"bytes": 0, "seconds": 0})
+    with remote.range_source("https://test.bilivideo.com/media", budget, chunk_size=512*1024) as uri:
+        parts = urlsplit(uri)
+        with closing(HTTPConnection(parts.netloc, timeout=3)) as first, \
+                closing(HTTPConnection(parts.netloc, timeout=3)) as seek:
+            first.request("GET", parts.path, headers={"Range": "bytes=0-"})
+            with first.getresponse() as old:
+                assert old.status == 206
+                seek.request("GET", parts.path, headers={"Range": f"bytes={len(media)-4}-"})
+                with seek.getresponse() as new:
+                    assert new.read() == b"tail"
+            assert requests[-1] == f"bytes={len(media)-4}-{len(media)-1}"
+            assert budget.spent["bytes"] < budget.limit
 
 
 def test_attached_pdf_ocr_and_no_video(vault, lecture, capsys):
