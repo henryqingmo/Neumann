@@ -1,7 +1,10 @@
 """V3 uses real synthetic media, isolated temporary vaults and offline model doubles."""
+from contextlib import closing
 import json
+from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -10,6 +13,9 @@ from neumann.skills import skills_source
 
 SCRIPTS = skills_source() / "neumann-video/scripts"
 URL = "https://www.youtube.com/watch?v=abC123-xY_Z"
+NOTE = {"title": "Scheduling", "conclusion": "Queues preserve order.", "reasoning": "FIFO.",
+        "qualification": "", "concepts": ["FIFO"], "prerequisites": [], "questions": [],
+        "moments": [{"start": 0, "end": 1, "claim": "First in.", "visual": "", "topic": "FIFO"}]}
 
 
 @pytest.fixture
@@ -37,6 +43,116 @@ def lecture(tmp_path):
     return path
 
 
+def cli(capsys, *args):
+    capsys.readouterr()
+    assert main(["video", *map(str, args), "--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def wait(capsys, expected, job=1):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        row = cli(capsys, "show", job)["jobs"][0]
+        if row["status"] not in ("queued", "running"):
+            assert row["status"] == expected, row
+            return row
+        time.sleep(.05)
+    pytest.fail(f"job stuck {row}")
+
+
+def submit(vault, capsys, name, data, *, fail=False):
+    request = vault.parent / "input.json"
+    request.write_text(json.dumps(data))
+    if fail:
+        assert main(["video", name, "1", "--submit", str(request)]) == 1
+        return
+    cli(capsys, name, "1", "--submit", request)
+
+
+def test_interactive_full_workflow(vault, lecture, capsys):
+    pytest.importorskip("PIL")
+    companion = vault.parent / "handout.md"
+    companion.write_text("FIFO ending. Supplemental QueueTheory.")
+    cli(capsys, "add", "--notes", "--resource", companion, lecture)
+    wait(capsys, "awaiting_planning")
+    assert cli(capsys, "add", "--notes", "--resource", companion, lecture)["jobs"][0]["id"] == 1
+    info = cli(capsys, "plan", 1)
+    assert "FIFO start" in info["transcript"] and "ending" in info["transcript"]
+    submit(vault, capsys, "probe", {"kind": "frames", "times": [-1]}, fail=True)
+    submit(vault, capsys, "probe", {"kind": "frames", "times": [0, 2.5, 4.5]})
+    wait(capsys, "awaiting_planning")
+    info = cli(capsys, "plan", 1)
+    assert len(info["samples"]) == 3 and info["spent"]["frames"] == 3
+    assert all((Path(info["folder"])/s["file"]).exists() for s in info["samples"])
+    submit(vault, capsys, "probe", {"kind": "document", "id": "d1"})
+    wait(capsys, "awaiting_planning")
+    assert cli(capsys, "plan", 1)["documents"]["d1"]["pages"][0]["text"] == companion.read_text()
+    submit(vault, capsys, "plan", {"strategy": "slides", "acquisition": "video", "resources": ["d1"],
+                                    "reason": "Transitions matter"})
+    wait(capsys, "awaiting_understanding")
+    packet = cli(capsys, "context", 1)
+    assert "QueueTheory" in packet["text"] and "FIFO start" in packet["text"] and "ending" in packet["text"]
+    assert len(packet["images"]) == 2
+    evidence = cli(capsys, "evidence", 1)
+    assert [row["file"] for row in evidence["visuals"]] == ["frames/000.jpg", "frames/001.jpg", "frames/000.jpg"]
+    assert evidence["visuals"][2]["cues"] == [2]
+    assert cli(capsys, "plan", 1)["strategy"] == "slides"
+    assert Path(cli(capsys, "export", 1)["pdf"]).read_bytes().startswith(b"%PDF")
+    submit(vault, capsys, "complete", NOTE, fail=True)
+    response = {**NOTE, "context_id": packet["context_id"],
+                "moments": [{**NOTE["moments"][0], "start": 4, "end": 5.9,
+                             "visual": "red slide", "sources": ["d1:p1"]}]}
+    submit(vault, capsys, "complete", response)
+    wait(capsys, "completed")
+    note = cli(capsys, "notes", 1)
+    assert "handout.md" in Path(note["path"]).read_text()
+    assert cli(capsys, "search", "QueueTheory")[0]["kind"] == "document:d1:p1"
+    preview = cli(capsys, "ingest", 1)["drafts"]
+    assert "documents/d1.txt" in preview["fifo.md"]
+    assert not (vault / ".git/neumann/checkpoints/1").exists()
+
+
+def test_no_video_and_inspect(vault, lecture, capsys):
+    cli(capsys, "inspect", lecture, "--no-video")
+    wait(capsys, "awaiting_planning")
+    submit(vault, capsys, "probe", {"kind": "hd", "times": [1]}, fail=True)
+    submit(vault, capsys, "plan", {"strategy": "visual", "acquisition": "video"}, fail=True)
+    submit(vault, capsys, "plan", {"strategy": "talk", "acquisition": "transcript", "resources": ["d1"]}, fail=True)
+    submit(vault, capsys, "plan", {"strategy": "talk", "acquisition": "transcript"})
+    wait(capsys, "ready")
+    assert not cli(capsys, "evidence", 1)["frames"]
+    cli(capsys, "analyze", 1)
+    wait(capsys, "awaiting_understanding")
+    packet = cli(capsys, "context", 1)
+    assert not packet["images"]
+    submit(vault, capsys, "complete", {**NOTE, "context_id": packet["context_id"]})
+    wait(capsys, "completed")
+
+
+def test_budget_preserves_entire_transcript_and_required_frames(vault, lecture, capsys):
+    pytest.importorskip("PIL")
+    with (vault/"neumann.toml").open("a") as out:
+        out.write("\n[video.understanding]\nmax_images=1\n")
+    cli(capsys, "add", "--notes", "--strategy", "slides", lecture)
+    failed = wait(capsys, "failed")
+    assert "context budget" in failed["error"]
+    cfg = vault / "neumann.toml"
+    cfg.write_text(cfg.read_text().replace("max_images=1", "max_images=2"))
+    cli(capsys, "retry", 1)
+    row = wait(capsys, "awaiting_understanding")
+    assert row["directory"] == failed["directory"]
+    packet = cli(capsys, "context", 1)
+    assert len(packet["images"]) == 2 and "ending" in packet["text"]
+
+
+def test_work_cannot_opt_in(vault, lecture, capsys):
+    (vault/"neumann.toml").write_text('deployment="work"\n')
+    for command in (["inspect", str(lecture)], ["add", "--strategy", "talk", str(lecture)],
+                    ["add", "--allow-resources", str(lecture)]):
+        assert main(["video", *command]) == 1
+    assert not cli(capsys, "list")["jobs"]
+
+
 def test_plan_policy_and_resource_discovery(vault):
     import planner
     import resources
@@ -56,6 +172,39 @@ def test_plan_policy_and_resource_discovery(vault):
     state["spent"]["rounds"] = 3
     with pytest.raises(MediaError):
         planner.probe_spec({"kind": "hd", "times": [0]}, state)
+
+
+def test_subtitle_first_without_media_or_secrets(vault, lecture, monkeypatch, capsys):
+    import video_queue as queue
+    import video_download
+    import local_media
+    original = local_media.run
+    calls = []
+
+    def fake(program, *args, **kwargs):
+        if program != "yt-dlp":
+            return original(program, *args, **kwargs)
+        calls.append(args)
+        assert "--skip-download" in args
+        folder = Path(args[args.index("-o") + 1]).parent
+        shutil.copyfile(lecture.with_suffix(".srt"), folder / "video.en.srt")
+        return '6\n"lecture"\n"See https://example.org/lecture.pdf"\n[]\nnull\n'
+
+    monkeypatch.setattr(local_media, "run", fake)
+    monkeypatch.setattr(video_download, "transfer", lambda *_: pytest.fail("downloaded media"))
+    cli(capsys, "pause")
+    cli(capsys, "add", "--strategy", "talk", URL+"&token=secret")
+    monkeypatch.setattr(queue, "start_pending", lambda *_: None)
+    from types import SimpleNamespace
+    with closing(queue.connect(vault)) as db:
+        queue.command(vault, db, SimpleNamespace(action="resume"))
+        for worker in ("discover", "fetch", "local"):
+            queue.drain(vault, db, worker)
+        row = queue.get(db, 1)
+        assert row["status"] == "ready", dict(row)
+        assert len(calls) == 1
+        assert "secret" not in str(dict(row))
+    assert cli(capsys, "evidence", 1)["cue_count"] == 3
 
 
 def test_range_relay_uses_ffmpeg_and_caps_bytes(vault, lecture, monkeypatch):
@@ -108,6 +257,42 @@ def test_storyboard_sprite_tiling(vault, monkeypatch):
     assert len({(vault / f["file"]).read_bytes() for f in samples}) == 2
 
 
+def test_adaptive_download_only_fetches_the_missing_track(vault, lecture, monkeypatch, capsys):
+    from types import SimpleNamespace
+    pytest.importorskip("PIL")
+    import video_queue as queue
+    import video_download
+    import local_media
+    original = local_media.run
+    requests = []
+
+    def fake(program, *args, **kwargs):
+        if program != "yt-dlp":
+            return original(program, *args, **kwargs)
+        return '6\n"lecture"\n"demo"\n[]\nnull\n'
+
+    def transfer(source, folder, kind, progress):
+        requests.append(kind)
+        path = folder / "media.track.mp4"
+        shutil.copyfile(lecture, path)
+        return path
+
+    monkeypatch.setattr(local_media, "run", fake)
+    monkeypatch.setattr(video_download, "transfer", transfer)
+    monkeypatch.setattr(local_media, "caption_text", lambda *_: (lecture.with_suffix(".srt").read_text(), "faster-whisper"))
+    monkeypatch.setattr(queue, "start_pending", lambda *_: None)
+    cli(capsys, "pause")
+    cli(capsys, "add", "--strategy", "slides", URL)
+    with closing(queue.connect(vault)) as db:
+        queue.command(vault, db, SimpleNamespace(action="resume"))
+        for worker in ("discover", "fetch", "local"):
+            queue.drain(vault, db, worker)
+        row = queue.get(db, 1)
+        assert row["status"] == "ready", dict(row)
+    assert requests == ["audio", "visual"]
+    assert cli(capsys, "evidence", 1)["acquisition"]["video_bytes"] == lecture.stat().st_size
+
+
 def test_scrub_remote_probe_hosts_and_control_input(vault):
     from local_media import MediaError
     import remote_frames
@@ -127,3 +312,47 @@ def test_document_alignment_requires_distinctive_terms():
              {"text": "FIFO introduction"}, {"text": "irrelevant"}]
     result = align(speech, [], pages, 70)
     assert [page.get("seconds") for page in result["documents"]] == [20, 20, None, None]
+
+
+def test_mixed_video_frame_reuse_without_full_transfer(vault, lecture, capsys, monkeypatch):
+    from types import SimpleNamespace
+    pytest.importorskip("PIL")
+    import video_queue as queue
+    import video_download
+    import local_media
+    import remote_frames
+    original = local_media.run
+    capture = remote_frames.capture
+    calls = []
+
+    def fake(program, *args, **kwargs):
+        if program != "yt-dlp":
+            return original(program, *args, **kwargs)
+        folder = Path(args[args.index("-o") + 1]).parent
+        shutil.copyfile(lecture.with_suffix(".srt"), folder / "video.en.srt")
+        return '6\n"lecture"\n"demo"\n[]\nnull\n'
+
+    def selected(source, formats, times, folder, width, budget):
+        calls.append((times, width))
+        return capture(lecture, [], times, folder, width, budget)
+
+    monkeypatch.setattr(local_media, "run", fake)
+    monkeypatch.setattr(remote_frames, "formats", lambda *_: [])
+    monkeypatch.setattr(remote_frames, "capture", selected)
+    monkeypatch.setattr(video_download, "transfer", lambda *_: pytest.fail("full transfer"))
+    monkeypatch.setattr(queue, "start_pending", lambda *_: None)
+    cli(capsys, "pause")
+    cli(capsys, "add", "--strategy", "auto", URL)
+    with closing(queue.connect(vault)) as db:
+        queue.command(vault, db, SimpleNamespace(action="resume"))
+        queue.drain(vault, db, "discover")
+        queue.command(vault, db, SimpleNamespace(action="probe", id=1, submit={"kind": "hd", "times": [1]}))
+        queue.drain(vault, db, "discover")
+        queue.command(vault, db, SimpleNamespace(action="plan", id=1, submit={
+            "strategy": "hybrid", "acquisition": "frames", "frames": [1, 3]}))
+        for worker in ("discover", "fetch", "local"):
+            queue.drain(vault, db, worker)
+        row = queue.get(db, 1)
+        assert row["status"] == "ready", dict(row)
+    assert calls == [([1], 1920), ([3], 1920)]
+    assert cli(capsys, "evidence", 1)["acquisition"]["video_bytes"] == 0

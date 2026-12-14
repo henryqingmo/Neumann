@@ -203,7 +203,7 @@ def test_cli_complete_one_context_notes_search_and_import(vault, clip, capsys):
     calls = []
     with server(handler(calls)) as base:
         configure(vault, base)
-        command(capsys, "add", str(clip), "--notes")
+        command(capsys, "add", str(clip), "--notes", "--mode", "multimodal")
         row = wait(capsys, 1)
         assert row["status"] == "completed", row
         assert len(calls) == 1
@@ -228,7 +228,7 @@ def test_cli_complete_one_context_notes_search_and_import(vault, clip, capsys):
         assert "Which leaves first?" in (vault/"drafts/fifo.md").read_text()
         assert not (vault/"wiki/fifo.md").exists() and not (vault/"learner/reviews.jsonl").exists()
         assert main(["video", "ingest", "1", "--write"]) == 1
-        command(capsys, "add", "--notes", str(clip))
+        command(capsys, "add", "--notes", "--mode", "multimodal", str(clip))
         assert wait(capsys, 2)["note_directory"] == row["note_directory"]
         assert len(calls) == 1
     command(capsys, "remove", "1")
@@ -310,7 +310,8 @@ def test_checkpoint_replays_publication_without_second_inference(vault, clip, mo
         raise OSError("disk error")
     monkeypatch.setattr(notes, "render", failure)
     with closing(q.connect(vault)) as db:
-        args = SimpleNamespace(action="add", sources=[str(clip)], public=False, file=None, refresh=False, notes=True)
+        args = SimpleNamespace(action="add", sources=[str(clip)], public=False, file=None, refresh=False, notes=True,
+                               mode="multimodal")
         q.command(vault, db, args)
         q.drain(vault, db, "local")
         q.drain(vault, db, "notes")
@@ -376,6 +377,7 @@ def test_old_queue_is_migrated_without_losing_priority(vault, monkeypatch):
         args = SimpleNamespace(action="add", sources=[URL], file=None, public=False, refresh=False)
         assert q.command(vault, db, args)["jobs"][0]["id"] == 1
         args.notes = True
+        args.mode = "multimodal"
         assert q.command(vault, db, args)["jobs"][0]["id"] == 2
         args.mode = "text"
         assert q.command(vault, db, args)["jobs"][0]["id"] == 3
@@ -419,7 +421,7 @@ def test_parallel_download_slots_handoff_each_job_once(vault, monkeypatch):
     monkeypatch.setattr(q, "start_pending", lambda *_: None)
     monkeypatch.setattr(video_download, "fetch", fetch)
     with closing(q.connect(vault)) as db:
-        args = SimpleNamespace(action="add", sources=[URL, BILI, BILI], file=None, notes=True,
+        args = SimpleNamespace(action="add", sources=[URL, BILI, BILI], file=None, notes=True, mode="multimodal",
                                refresh=False, public=False)
         assert len(q.command(vault, db, args)["jobs"]) == 2
         with ThreadPoolExecutor(max_workers=2) as pool:

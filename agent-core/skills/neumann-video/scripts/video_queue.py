@@ -43,9 +43,10 @@ COLUMNS = {
     "mode": "TEXT NOT NULL DEFAULT 'default'", "notes": "INTEGER NOT NULL DEFAULT 0",
     "note_directory": "TEXT", "owner": "TEXT", "attempts": "INTEGER NOT NULL DEFAULT 0",
     "progress": "TEXT", "message": "TEXT",
+    "workflow": "TEXT NOT NULL DEFAULT ''", "decision": "TEXT", "request": "TEXT",
 }
 ORDER = "priority DESC, id"
-WORKERS = {"local": 1, "gemini": 1, "fetch": 2, "notes": 2}
+WORKERS = {"discover": 2, "local": 1, "gemini": 1, "fetch": 2, "notes": 2}
 
 
 def slots(root, worker):
@@ -82,7 +83,7 @@ def connect(root):
     return db
 
 
-def inputs(args, deployment, strategy):
+def inputs(args, deployment, strategy, workflow=""):
     """Validate the whole batch before committing. Only persist safe source pointers."""
     items = [(value, Path.cwd()) for value in args.sources]
     if args.file:
@@ -114,23 +115,26 @@ def inputs(args, deployment, strategy):
         worker = "gemini" if args.public and strategy != "local" else "local"
         if worker == "local" and key and mode != "default":
             worker = "fetch"
-        batch.append((str(source), deployment, worker, args.refresh, mode, notes))
+        if workflow:
+            worker, mode = "discover", "adaptive"
+        batch.append((str(source), deployment, worker, args.refresh, mode, notes, workflow))
     return batch
 
 
 def enqueue(db, batch):
     ids = []
-    for source, deployment, worker, refresh, mode, notes in batch:
+    for source, deployment, worker, refresh, mode, notes, workflow in batch:
         active = db.execute("""
             SELECT id FROM jobs WHERE source=? AND deployment=? AND requested=? AND refresh=?
-            AND mode=? AND notes=? AND status IN ('running', 'queued')
-        """, (source, deployment, worker, refresh, mode, notes)).fetchone()
+            AND mode=? AND notes=? AND workflow=?
+            AND status IN ('running', 'queued', 'awaiting_planning', 'awaiting_understanding')
+        """, (source, deployment, worker, refresh, mode, notes, workflow)).fetchone()
         if active:
             job_id = active["id"]
         else:
             job_id = db.execute("""
-                INSERT INTO jobs(source, deployment, requested, worker, refresh, mode, notes) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (source, deployment, worker, worker, refresh, mode, notes)).lastrowid
+                INSERT INTO jobs(source, deployment, requested, worker, refresh, mode, notes, workflow) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (source, deployment, worker, worker, refresh, mode, notes, workflow)).lastrowid
         ids.append(job_id)
     return list(dict.fromkeys(ids))
 
@@ -162,6 +166,30 @@ def remove(root, db, job):
 
 def change(root, db, args):
     job = get(db, args.id)
+    if args.action in ("plan", "probe", "complete"):
+        if not job["workflow"] or video.settings_for(root)[0] != "personal":
+            raise ValueError("agent actions require a personal adaptive job")
+        import planner
+        import video_pipeline
+        folder = video_pipeline.checkpoint_folder(root, job)
+        if args.action == "complete":
+            import video_notes
+            if job["status"] != "awaiting_understanding":
+                raise ValueError("expected a job awaiting understanding")
+            video_notes.submit(root, job, folder, args.submit)
+            db.execute("UPDATE jobs SET worker='notes' WHERE id=?", (args.id,))
+        else:
+            if job["status"] != "awaiting_planning":
+                raise ValueError("expected a job awaiting planning")
+            state = json.loads((folder / "discovery.json").read_text())
+            if args.action == "plan":
+                decision = planner.plan(args.submit, state)
+                db.execute("UPDATE jobs SET decision=?, request=NULL WHERE id=?", (json.dumps(decision), args.id))
+            else:
+                planner.probe_spec(args.submit, state)
+                request = {"index": state["spent"]["rounds"], "probe": args.submit}
+                db.execute("UPDATE jobs SET request=? WHERE id=?", (json.dumps(request), args.id))
+        db.execute("UPDATE jobs SET status='queued', stage=NULL, message=NULL, finished_at=NULL WHERE id=?", (args.id,))
     if args.action == "remove":
         remove(root, db, job)
         return []
@@ -195,7 +223,7 @@ def acquire(lock):
 
 
 def worker_lock(root, worker):
-    if not re.fullmatch(r"(?:local|gemini|fetch|notes)(?:-[1-7])?", worker):
+    if not re.fullmatch(r"(?:discover|local|gemini|fetch|notes)(?:-[1-7])?", worker):
         raise ValueError("invalid video worker")
     return sqlite3.connect(storage(root) / f"{worker}.lock", timeout=0)
 
@@ -274,14 +302,30 @@ def run_job(root, db, job):
         if job["worker"] == "notes":
             import video_notes
             note = video_notes.generate(root, job, run)
+            if job["workflow"] and not note:
+                finish(db, job["id"], "awaiting_understanding", "read video context and submit video complete")
+                return
             video_download.discard(root, job["id"])
             if note:
                 finish(db, job["id"], "completed", directory=str(note))
             else:
                 finish(db, job["id"], "ready", "configure a local video runner, then run video analyze")
         else:
-            result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
-                                   refresh=job["refresh"], queued=run)
+            if job["workflow"]:
+                import video_pipeline
+                action, result, decision = video_pipeline.prepare(run, job)
+                with db:
+                    db.execute("UPDATE jobs SET request=NULL, decision=? WHERE id=?",
+                               (json.dumps(decision) if decision else None, job["id"]))
+                if action == "wait":
+                    finish(db, job["id"], "awaiting_planning", "read video plan and request a probe or submit a plan")
+                    return
+                if action == "next":
+                    handoff(root, db, job, result)
+                    return
+            else:
+                result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
+                                       refresh=job["refresh"], queued=run)
             if job["notes"]:
                 handoff(root, db, job, "notes", result=result)
                 return
@@ -341,22 +385,37 @@ def drain(root, db, slot):
 
 def command(root, db, args):
     action = args.action
-    if action == "add":
+    adding = action in ("add", "inspect")
+    if adding:
         for worker in WORKERS:
             slots(root, worker)
         deployment, strategy, _ = video.settings_for(root)
-        batch = inputs(args, deployment, strategy)
+        workflow = ""
+        adaptive = action == "inspect" or any(getattr(args, k, None) for k in (
+            "strategy", "planner", "understanding", "no_video", "resource", "allow_resources"))
+        mode = getattr(args, "mode", None)
+        if adaptive and (mode or args.public):
+            raise ValueError("use adaptive options separately from fixed --mode or --public")
+        if adaptive or (getattr(args, "notes", False) and not args.public and not mode):
+            if deployment != "personal":
+                raise ValueError("adaptive video processing requires a personal vault")
+            import video_pipeline
+            workflow = json.dumps(video_pipeline.options(args, root), sort_keys=True)
+        batch = inputs(args, deployment, strategy, workflow)
+    if action in ("context", "evidence", "slides", "export") or action == "plan" and not args.submit:
+        import video_pipeline
+        return {"result": video_pipeline.read(root, get(db, args.id), action)}
     if action == "events":
         rows = db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (args.after,))
         return {"events": [dict(row) for row in rows]}
     with db:
         db.execute("BEGIN IMMEDIATE")
         recover(root, db)
-        if action in ("add", "resume"):
+        if adding or action == "resume":
             for row in db.execute("""SELECT id FROM jobs WHERE status='failed'
                                   AND finished_at < datetime('now','-7 days')"""):
                 video_download.discard(root, row["id"])
-        if action == "add":
+        if adding:
             jobs = [get(db, i) for i in enqueue(db, batch)]
         elif action in ("list", "pause", "resume"):
             if action != "list":
@@ -367,16 +426,24 @@ def command(root, db, args):
             jobs = change(root, db, args)
         result = {"paused": paused(db), "jobs": [dict(job) for job in jobs]}
         for item in result["jobs"]:
+            item.pop("request", None)
+            if item["decision"]:
+                item["decision"] = json.loads(item["decision"])
+            if item["workflow"]:
+                item["workflow"] = json.loads(item["workflow"])
             if item["progress"]:
                 item["progress"] = json.loads(item["progress"])
         if action == "remove":
             result["removed"] = args.id
-    if action in ("add", "resume", "retry", "prioritize", "analyze"):
+    if adding or action in ("resume", "retry", "prioritize", "analyze", "plan", "probe", "complete"):
         start_pending(root, db)
     return result
 
 
 def display(result, args):
+    if "result" in result:
+        print(json.dumps(result["result"], ensure_ascii=False, indent=None if args.json else 2))
+        return
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return
@@ -403,6 +470,9 @@ def display(result, args):
             p = {key: value if value is not None else "?" for key, value in job["progress"].items()}
             print(f"      {p['percent']}%  {p['downloaded_bytes']} / {p['total_bytes']} bytes  "
                   f"{p['speed']} B/s  ETA {p['eta']} s")
+        if job["decision"] and args.action == "show":
+            plan = job["decision"]
+            print(f"      {plan['strategy']} / {plan['acquisition']}  {plan['reason']}")
         if job["note_directory"]:
             print(f"      Notes: {job['note_directory']}/note.md")
         if job["message"] and not job["error"]:
@@ -437,5 +507,5 @@ if __name__ == "__main__":
                     display(command(root, db, args), args)
     except KeyboardInterrupt:
         sys.exit(130)
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (ValueError, OSError, sqlite3.Error, video.local_media.MediaError) as exc:
         sys.exit(f"video queue: {exc}")

@@ -19,6 +19,7 @@ import gemini_video
 import local_media
 from video_download import digest, save
 import context_builder
+from neumann.video_evidence import within
 
 
 class NoteError(local_media.MediaError):
@@ -39,10 +40,13 @@ Return one JSON object only, in this shape:
 """
 
 
-def runner(root):
+def runner(root, role="understanding"):
     if load_config(root).deployment != "personal":
         raise NoteError("only a personal vault can use the video runner")
-    config = user_config(os.environ, Path.home()).get("video_runner")
+    user = user_config(os.environ, Path.home())
+    config = user.get("video_runner")
+    if role == "planner":
+        config = user.get("video_planner", config)
     if config is None:
         return None
     if (not isinstance(config, dict) or config.get("deployment") != "personal"
@@ -67,7 +71,23 @@ def runner(root):
         if type(value) is not int or value < 1:
             raise NoteError(f"invalid video_runner.{key}")
         settings[key] = value
+    import video_pipeline
+    reasoning = video_pipeline.settings(root).get(role, {}).get("reasoning")
+    if reasoning:
+        settings["reasoning"] = reasoning
     return settings
+
+
+def agent_settings(cfg):
+    group = cfg.get("understanding", {})
+    result = {"model": "agent", "reasoning": group.get("reasoning")}
+    for k, default in (("context_tokens", 128000), ("output_tokens", 8192),
+                       ("image_tokens", 2048), ("max_images", 60)):
+        value = group.get(k, default)
+        if type(value) is not int or value < 1:
+            raise NoteError(f"invalid video.understanding.{k}")
+        result[k] = value
+    return result
 
 
 def context(evidence, settings, title):
@@ -76,6 +96,8 @@ def context(evidence, settings, title):
 
 def infer(config, payload):
     endpoint = urlsplit(config["endpoint"])
+    if config.get("reasoning"):
+        payload = {**payload, "reasoning_effort": config["reasoning"]}
     body = json.dumps(payload, ensure_ascii=False).encode()
     for attempt in range(3):
         client = HTTPConnection(endpoint.hostname, endpoint.port, timeout=config["timeout"])
@@ -118,7 +140,13 @@ def normalize(result, evidence, selected, title):
         if evidence.provider == "local":
             if not 0 <= start <= end <= evidence.data["duration_seconds"]:
                 raise NoteError("model timestamp outside the recording")
-            frame = next((f for f in selected if start <= f["seconds"] <= end), None)
+            frame = next((f for f in selected if within(f, start, end)), None)
+            refs = moment.get("sources", [])
+            allowed = {p["id"] for p in evidence.manifest.get("documents", [])}
+            if not isinstance(refs, list) or not all(isinstance(k, str) and k in allowed for k in refs):
+                raise NoteError("unknown document or page citation")
+            if refs:
+                row["sources"] = list(dict.fromkeys(refs))
             if moment.get("visual"):
                 if not frame:
                     raise NoteError("visual claim lacks a sampled frame in its interval")
@@ -155,6 +183,23 @@ def screenshot_source(job, run, evidence):
     return None
 
 
+def submitted_frames(evidence, folder, answer):
+    packet = json.loads((folder / "context.json").read_text())
+    if answer.get("context_id") != packet["context_id"]:
+        raise NoteError("answer must include the matching context_id")
+    return [f for f in evidence.data["frames"] if f["file"] in packet["selected"]]
+
+
+def submit(root, job, folder, answer):
+    try:
+        evidence = Evidence.open(load_config(root), Path(job["directory"]), {})
+        frames = submitted_frames(evidence, folder, answer)
+        normalize(answer, evidence, frames, evidence.data["title"])
+        save(folder / "submission.json", answer)
+    except WorkflowError as exc:
+        raise NoteError(str(exc)) from None
+
+
 def generate(root, job, run):
     config = load_config(root)
     if config.deployment != "personal" or job["deployment"] != "personal":
@@ -163,9 +208,19 @@ def generate(root, job, run):
     evidence = Evidence.open(config, folder, {})
     if evidence.provider != job["provider"]:
         raise NoteError("unexpected evidence provider")
-    settings = runner(root) if evidence.provider == "local" else None
-    if evidence.provider == "local" and settings is None:
-        return None
+    settings = None
+    if job["workflow"]:
+        import video_pipeline
+        cfg = video_pipeline.settings(root)
+        options = json.loads(job["workflow"])
+        if video_pipeline.role(options, cfg, "understanding") == "configured":
+            settings = runner(root)
+        if not settings:
+            settings = agent_settings(cfg)
+    elif evidence.provider == "local":
+        settings = runner(root)
+        if not settings:
+            return None
     title = evidence.data.get("title") or (folder.parent.name if evidence.url else Path(job["source"]).name)
     signature = [digest(folder / "metadata.json"), settings, PROMPT]
     version = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()[:16]
@@ -181,9 +236,17 @@ def generate(root, job, run):
         else:
             if settings:
                 run.progress("building_context")
-                payload, frames = context(evidence, settings, title)
-                run.progress("analyzing")
-                output = infer(settings, payload)
+                if "endpoint" not in settings:
+                    answer = run.checkpoints / "submission.json"
+                    if not answer.is_file():
+                        context_builder.build(evidence, settings, title, PROMPT, agent_folder=run.checkpoints)
+                        return None
+                    output = json.loads(answer.read_text())
+                    frames = submitted_frames(evidence, run.checkpoints, output)
+                else:
+                    payload, frames = context(evidence, settings, title)
+                    run.progress("understanding")
+                    output = infer(settings, payload)
             else:
                 output, frames = evidence.data, []
             analysis = normalize(output, evidence, frames, title)
@@ -194,7 +257,7 @@ def generate(root, job, run):
         stage = run.workspace / "note"
         stage.mkdir()
         needs_images = any("evidence" in moment for moment in analysis["moments"])
-        media = screenshot_source(job, run, evidence) if needs_images else None
+        media = screenshot_source(job, run, evidence) if needs_images and not evidence.manifest else None
         for i, moment in enumerate(analysis["moments"]):
             if "evidence" not in moment:
                 continue
@@ -265,7 +328,8 @@ if __name__ == "__main__":
         else:
             print(result["answer"] or result["message"])
             for i, hit in enumerate(result["evidence"], 1):
-                print(f"[{i}] {hit['title']}  {hit['seconds']}s  {hit['url'] or hit['note']}")
+                stamp = f"{hit['seconds']}s" if hit["seconds"] is not None else ""
+                print(f"[{i}] {hit['title']}  {hit['kind']} {stamp}  {hit['url'] or hit['note']}")
                 print(f"    {hit['text']}")
     except (NoteError, WorkflowError) as error:
         sys.exit(str(error))
