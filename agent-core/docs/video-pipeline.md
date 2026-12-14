@@ -135,6 +135,18 @@ then the accepted decision. `evidence ID` returns the verified timeline, resourc
 pages, probe history and transfer counters. `export` returns the existing
 verified deck path. Use `--refresh` for a different decision on a cached source.
 
+The planner and note writer read all caption text with shared time ranges.
+Each line pairs an elapsed time range with its text, for example
+`[28.4-43.12] The queue serves requests in order.` Wrapped lines are joined
+within each passage. English words and unpunctuated Chinese phrases keep
+spaces between them. Neumann looks for sentence endings, pauses and
+changes in topic near 15 seconds. It prefers 10–20 seconds per passage, keeps
+individual cues intact and starts a new passage after two seconds of silence.
+The boundaries are estimates, especially in captions without punctuation.
+These labels only affect model input. Search, frame alignment and citation
+checks still use the original cue times in `transcript.txt`. If parsing is
+incomplete, the model receives the original transcript.
+
 The agent can check a storyboard, probe individual times, or sample a short
 window. Remote frame probes need a seekable HTTPS MP4 from a supported platform
 CDN. A temporary loopback relay meters byte ranges and refuses whole-file

@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from neumann.video_evidence import sightings
+from neumann.video_evidence import compact_transcript, sightings
 from local_media import MediaError
 from video_download import save
 import visuals
@@ -16,7 +16,7 @@ def build(evidence, settings, title, prompt, *, agent_folder=None):
     if data.get("transcript"):
         if "transcript.txt" not in evidence.files:
             raise MediaError("missing transcript, prepare the evidence again")
-        transcript = (evidence.folder / "transcript.txt").read_text(encoding="utf-8")
+        transcript = compact_transcript((evidence.folder / "transcript.txt").read_text(encoding="utf-8"))
     frames = data["frames"]
     if not transcript.strip() and not frames:
         raise MediaError("no media evidence to analyze")

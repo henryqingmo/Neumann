@@ -10,6 +10,7 @@ import pytest
 
 from neumann.cli import main
 from neumann.skills import skills_source
+from neumann.video_evidence import compact_transcript
 
 SCRIPTS = skills_source() / "neumann-video/scripts"
 URL = "https://www.youtube.com/watch?v=abC123-xY_Z"
@@ -70,6 +71,75 @@ def submit(vault, capsys, name, data, *, fail=False):
     cli(capsys, name, "1", "--submit", request)
 
 
+@pytest.mark.parametrize("lines, expected", [
+    (["介绍第一段", "第一个要点。", "如果你去中国", "传媒大学读书的话，", "还有不少", "要考虑的事。"],
+     "[0-10] 介绍第一段第一个要点。\n[10-30] 如果你去中国传媒大学读书的话，还有不少要考虑的事。"),
+    (["第一步", "先算完了", "如果气温降低", "就重新调整", "其他情况照旧", "流程结束"],
+     "[0-10] 第一步 先算完了\n[10-30] 如果气温降低 就重新调整 其他情况照旧 流程结束"),
+    (["先看第一张图", "这是横坐标", "纵坐标表示它的", "实际成本", "接下来换个例子", "说完了"],
+     "[0-20] 先看第一张图 这是横坐标 纵坐标表示它的 实际成本\n[20-30] 接下来换个例子 说完了"),
+    (["First", "Done.”", "Look at the", "blue one", "and the green one", "together."],
+     "[0-10] First Done.”\n[10-30] Look at the blue one and the green one together."),
+])
+def test_caption_boundaries_follow_content_around_fifteen_seconds(lines, expected):
+    raw = "\n".join(f"[{i*5}.00s – {i*5+5}.00s] {line}" for i, line in enumerate(lines))
+    assert compact_transcript(raw) == expected
+
+
+def test_join_wrapped_and_mixed_language_captions():
+    raw = ("1\n00:00:00,000 --> 00:00:03,000\n今天我们讲\n消息队列，\n\n"
+           "2\n00:00:03,000 --> 00:00:05,000\nFirst\nIn, First\n\n"
+           "3\n00:00:05,000 --> 00:00:09,000\nOut\n。")
+    assert compact_transcript(raw) == "[0-9] 今天我们讲消息队列，First In, First Out。"
+    assert compact_transcript("[0s – 1s] It\n[1s – 2s] 's ready\n[2s – 3s] !") == "[0-3] It's ready!"
+    assert compact_transcript("[0s – 1s] Say\n[1s – 2s] 'start'.") == "[0-2] Say 'start'."
+    assert compact_transcript("[0s – 1s] 好,\n[1s – 2s] 继续") == "[0-2] 好,继续"
+
+
+def test_caption_ranges_preserve_precision_overlaps_repetitions_and_silence():
+    raw = ("1\n01:00:00,040 --> 01:00:09,125\nOne  line\nand another\n\n"
+           "2\n01:00:03,250 --> 01:00:08,500\nRepeat\n\n"
+           "3\n01:00:12,500 --> 01:00:16,555\nRepeat\n\n"
+           "4\n01:00:16,555 --> 01:00:49,100\nLong single cue\n")
+    assert compact_transcript(raw.replace("\n", "\r\n")) == (
+        "[3600.04-3609.125] One  line and another Repeat\n"
+        "[3612.5-3616.555] Repeat\n[3616.555-3649.1] Long single cue")
+
+
+@pytest.mark.parametrize("raw", [
+    "", "plain transcript", "unrecognized\n\n1\n00:00:00,000 --> 00:00:01,000\nFirst",
+    "[0.00s – 1.00s] First\nuntimed middle\n[1.00s – 2.00s] Last",
+    "[1.00s – 0.00s] Reversed", "[2s – 3s] First\n[0s – 1s] Earlier",
+    "1\n00:00:00,000 --> 00:00:01,000 extra text\nFirst",
+    "1\n00:00:00,000 --> 00:00:01,000\nFirst\n2\n00:00:01,000 --> 00:00:02,000\nSecond",
+])
+def test_incomplete_transcript_is_passed_through_intact(raw):
+    assert compact_transcript(raw) == raw
+
+
+def test_compact_before_budgeting_without_truncation(vault):
+    from types import SimpleNamespace
+    import video_notes
+    from local_media import MediaError
+    raw = "".join(f"[{i}.00s – {i+1}.00s] line {i}\n" for i in range(150))
+    (vault / "transcript.txt").write_text(raw)
+    evidence = SimpleNamespace(folder=vault, files={"transcript.txt"}, manifest={},
+                               data={"transcript": "transcript.txt", "frames": [],
+                                     "duration_seconds": 150, "caption_source": "faster-whisper"})
+    settings = video_notes.agent_settings({})
+    payload, _ = video_notes.context(evidence, settings, "Test")
+    text = payload["messages"][0]["content"]
+    compact = compact_transcript(raw)
+    assert text.endswith(compact) and len(compact) < len(raw)
+    assert compact.count("line ") == 150 and text.endswith("line 149")
+    settings["context_tokens"] = len(text.encode()) + settings["output_tokens"] + 512
+    assert video_notes.context(evidence, settings, "Test")[0] == payload
+    settings["context_tokens"] -= 1
+    with pytest.raises(MediaError, match="context budget"):
+        video_notes.context(evidence, settings, "Test")
+    assert (vault / "transcript.txt").read_text() == raw
+
+
 def test_interactive_full_workflow(vault, lecture, capsys):
     pytest.importorskip("PIL")
     companion = vault.parent / "handout.md"
@@ -78,7 +148,10 @@ def test_interactive_full_workflow(vault, lecture, capsys):
     wait(capsys, "awaiting_planning")
     assert cli(capsys, "add", "--notes", "--resource", companion, lecture)["jobs"][0]["id"] == 1
     info = cli(capsys, "plan", 1)
-    assert "FIFO start" in info["transcript"] and "ending" in info["transcript"]
+    compact = "[0-5.9] 队列 FIFO start Alternate view Back to FIFO ending"
+    assert info["transcript"] == compact
+    discovery = json.loads((Path(info["folder"]) / "discovery.json").read_text())
+    assert discovery["transcript"].count("-->") == 3
     submit(vault, capsys, "probe", {"kind": "frames", "times": [-1]}, fail=True)
     submit(vault, capsys, "probe", {"kind": "frames", "times": [0, 2.5, 4.5]})
     wait(capsys, "awaiting_planning")
@@ -90,9 +163,10 @@ def test_interactive_full_workflow(vault, lecture, capsys):
     assert cli(capsys, "plan", 1)["documents"]["d1"]["pages"][0]["text"] == companion.read_text()
     submit(vault, capsys, "plan", {"strategy": "slides", "acquisition": "video", "resources": ["d1"],
                                     "reason": "Transitions matter"})
-    wait(capsys, "awaiting_understanding")
+    row = wait(capsys, "awaiting_understanding")
+    assert (Path(row["directory"]) / "transcript.txt").read_text() == discovery["transcript"]
     packet = cli(capsys, "context", 1)
-    assert "QueueTheory" in packet["text"] and "FIFO start" in packet["text"] and "ending" in packet["text"]
+    assert "QueueTheory" in packet["text"] and compact in packet["text"]
     assert "Organize sections by ideas" in packet["text"] and '"paragraphs"' in packet["text"]
     assert len(packet["images"]) == 2
     evidence = cli(capsys, "evidence", 1)
@@ -233,6 +307,9 @@ def test_configured_model_inspects_then_uses_one_full_context(vault, lecture, ca
     assert [c["model"] for c in calls] == ["planner", "planner", "main"]
     assert [c["reasoning_effort"] for c in calls] == ["medium", "medium", "high"]
     assert len(calls[1]["messages"][0]["content"]) == 3
+    for call in calls:
+        assert "[0-5.9] 队列 FIFO start Alternate view Back to FIFO ending" in json.dumps(
+            call["messages"], ensure_ascii=False)
     text, image = calls[2]["messages"][0]["content"]
     assert "FIFO start" in text["text"] and "ending" in text["text"]
     assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
