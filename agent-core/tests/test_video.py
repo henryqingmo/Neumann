@@ -197,7 +197,7 @@ def test_config_and_broken_cache(video, local, tmp_path):
     (tmp_path / "neumann.toml").write_text(
         'deployment="personal"\n[video]\nstrategy="local"\nlanguage="zh-CN"\nmax_keyframes=4\n')
     result = video.prepare(tmp_path, URL)
-    assert local == [(URL, {"limit": 4, "language": "zh-CN", "offline": False})]
+    assert local == [(URL, {"limit": 4, "language": "zh-CN", "offline": False, "progress": None})]
     assert video.prepare(tmp_path, URL)["cached"]
     timeline = Path(result["directory"]) / "timeline.json"
     timeline.write_text("broken")
