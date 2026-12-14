@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -20,6 +20,7 @@ from neumann.skills import check_skill, skills_source
 from neumann.tasks import list_tasks
 from neumann.vault import draft_files, load_config
 from neumann.workflow import cite
+from neumann.video_evidence import within
 
 
 def _text(value, field):
@@ -92,6 +93,8 @@ class Evidence:
     revision: str | None = None
     captions: tuple[tuple[float, float], ...] = ()
 
+    manifest: dict = field(default_factory=dict)
+
     @classmethod
     def open(cls, config, folder, plan):
         folder = folder.absolute()
@@ -107,8 +110,9 @@ class Evidence:
         meta = _read(folder / "metadata.json")
         key = meta.get("id", "")
         youtube = re.fullmatch(r"youtube-([A-Za-z0-9_-]{11})", key)
+        bili = re.fullmatch(r"bilibili-(BV[A-Za-z0-9]{10}|av[0-9]+)-([1-9][0-9]{0,4})", key)
         if (meta.get("format") != 2 or (not work and key != folder.parent.name)
-                or not (youtube or re.fullmatch(r"(?:url|file)-[a-f0-9]{64}", key))):
+                or not (youtube or bili or re.fullmatch(r"(?:url|file)-[a-f0-9]{64}", key))):
             raise WorkflowError("unexpected snapshot ID or format, prepare the video again")
         provider = meta.get("provider")
         if (provider not in ("local", "gemini") or (provider == "gemini" and not youtube)
@@ -119,7 +123,10 @@ class Evidence:
             if path == folder / "metadata.json" or path.is_dir():
                 continue
             name = path.relative_to(folder).as_posix()
-            if not path.is_file() or not re.fullmatch(r"analysis\.json|timeline\.json|transcript\.txt|frames/\d{3}\.jpg", name):
+            allowed = r"analysis\.json|timeline\.json|transcript\.txt|frames/\d{3}\.jpg"
+            if not work and provider == "local" and meta.get("options", {}).get("mode") == "adaptive":
+                allowed += r"|evidence\.json|slides\.pdf|documents/d\d+(?:\.pdf|\.txt|-\d+\.jpg)"
+            if not path.is_file() or not re.fullmatch(allowed, name):
                 raise WorkflowError("unexpected snapshot file")
             with path.open("rb") as stream:
                 files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -127,6 +134,14 @@ class Evidence:
         if files != meta.get("files") or primary not in files:
             raise WorkflowError("incomplete or changed snapshot, prepare the video again")
         evidence = cls(folder, provider, _read(folder / primary), files)
+        if meta.get("options", {}).get("mode") == "adaptive":
+            if "evidence.json" not in files:
+                raise WorkflowError("missing adaptive video evidence")
+            evidence.manifest = _read(folder / "evidence.json")
+            for page in evidence.manifest["documents"]:
+                if (page["file"] not in files or not page["file"].startswith("documents/")
+                        or "image" in page and (page["image"] not in files or not page["image"].endswith(".jpg"))):
+                    raise WorkflowError("document is missing from the snapshot")
         if "transcript.txt" in files:
             evidence.captions = tuple(_caption_times(folder / "transcript.txt"))
         if work:
@@ -139,11 +154,21 @@ class Evidence:
             evidence.revision = _text(plan.get("revision"), "work revision")
         elif youtube:
             evidence.url = f"https://www.youtube.com/watch?v={youtube[1]}"
+        elif bili:
+            suffix = "" if bili[2] == "1" else f"?p={bili[2]}"
+            evidence.url = f"https://www.bilibili.com/video/{bili[1]}{suffix}"
         return evidence
+
+    def link(self, seconds):
+        if not self.url or self.revision:
+            return self.url
+        sep = "&" if "?" in self.url else "?"
+        unit = "s" if "youtube.com/" in self.url else ""
+        return f"{self.url}{sep}t={int(seconds)}{unit}"
 
     def moment(self, root, row):
         """Bind a claim to a real interval and the primary evidence it can cite."""
-        _fields(row, "start end claim evidence")
+        _fields(row, "start end claim evidence sources")
         start, end = _seconds(row.get("start")), _seconds(row.get("end"))
         if start > end:
             raise WorkflowError("reversed video timestamps")
@@ -168,14 +193,14 @@ class Evidence:
                 )
             else:
                 valid = re.fullmatch(r"frames/\d{3}\.jpg", name) and any(
-                    f["file"] == name and start <= _seconds(f["seconds"]) <= end
+                    f["file"] == name and within(f, start, end)
                     for f in _items(self.data, "frames")
                 )
             if not valid or name not in self.files:
                 raise WorkflowError("expected the transcript or a frame within the cited interval")
         if self.url:
             if self.revision is None:
-                label = f"[{label}]({self.url}&t={int(start)}s)"
+                label = f"[{label}]({self.link(start)})"
             resource = self.url
         else:
             resource = (self.folder / name).relative_to(root).as_posix()
@@ -275,7 +300,16 @@ def _render(stage, graph, plan, evidence):
         dependencies[name] = list(dict.fromkeys(fm.get("depends_on", []) + deps))
         if dependencies[name]:
             fm["depends_on"] = dependencies[name]
-        moments = [evidence.moment(root, m) for m in _items(concept, "moments", required=True)]
+        moments = []
+        for m in _items(concept, "moments", required=True):
+            primary = evidence.moment(root, m)
+            moments.append(primary)
+            for ref in _items(m, "sources"):
+                page = next((p for p in evidence.manifest.get("documents", []) if p["id"] == ref), None)
+                if page is None or not re.fullmatch(r"d[0-9]+:p[0-9]+", str(ref)):
+                    raise WorkflowError("expected a page in the selected video documents")
+                path = (evidence.folder / page["file"]).relative_to(root).as_posix()
+                moments.append((primary[0], path, f"{_clock(primary[0])} Supporting material {ref}"))
         body = _append_evidence(graph, evidence, source, fm, body, moments)
         timeline.extend((start, resource, f"[[{name}]] {line}") for start, resource, line in moments)
         links = [_id(link) for link in _items(concept, "links")]

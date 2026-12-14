@@ -10,6 +10,8 @@ import argparse
 import difflib
 import json
 import os
+import sqlite3
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
@@ -56,6 +58,87 @@ def _limit(value: str) -> int:
     return number
 
 
+def _video_commands(sub, vault):
+    video = sub.add_parser("video", parents=[vault], help="queue videos or import reviewed lecture notes",
+                           epilog="Existing syntax: neumann video <snapshot> --plan <file|-> [--write]")
+    commands = video.add_subparsers(dest="action", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--vault", default=argparse.SUPPRESS, help="vault folder")
+    p = commands.add_parser("import", parents=[common], help="preview or write reviewed lecture drafts")
+    p.add_argument("bundle", type=Path, help="snapshot directory returned by the video skill")
+    p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
+    p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
+
+    p = commands.add_parser("login", parents=[common], help="sign in to Bilibili in a dedicated Chrome window (Linux/WSLg)")
+    p.add_argument("site", choices=["bilibili"])
+    p.add_argument("--status", action="store_true", help="verify sign-in without opening a window")
+    p.add_argument("--browser", action="store_true", help=argparse.SUPPRESS)  # Former opt-in, now the default.
+    p = commands.add_parser("logout", parents=[common], help="disconnect Neumann and keep the Chrome profile")
+    p.add_argument("site", choices=["bilibili"])
+
+    common.add_argument("--json", action="store_true", help="machine-readable queue status")
+    for name, help_text in (("add", "queue videos and start background processing"),
+                            ("inspect", "discover evidence and wait for an agent plan")):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("sources", nargs="*", help="local files, YouTube or Bilibili links")
+        p.add_argument("--file", help="watchlist with one source per line")
+        p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
+        p.add_argument("--notes", action="store_true", help="generate one personal note with a single context")
+        p.add_argument("--strategy", choices=("auto", "talk", "slides", "screencast", "whiteboard", "visual", "hybrid"))
+        p.add_argument("--planner", choices=("agent", "configured"))
+        p.add_argument("--understanding", choices=("agent", "configured"))
+        p.add_argument("--no-video", action="store_true", help="forbid video probes and video downloads")
+        p.add_argument("--resource", action="append", default=[], help="attach a local PDF or text resource")
+        p.add_argument("--allow-resources", action="store_true", help="allow discovered PDF and GitHub requests")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("--local", action="store_true", help="local extraction only (default)")
+        mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
+        p.add_argument("--mode", choices=("text", "multimodal", "gemini"), help="explicit fixed preparation mode")
+    for name, help_text in (
+        ("plan", "read discovery materials or submit an acquisition plan"),
+        ("probe", "request bounded samples or an attached document"),
+        ("evidence", "read the aligned evidence timeline"),
+        ("context", "read the complete context for an interactive agent"),
+        ("complete", "submit the agent's structured analysis for validation"),
+        ("slides", "show the extracted slide deck and timestamps"),
+        ("export", "locate the verified PDF deck"),
+    ):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("id", type=int)
+        if name in ("plan", "probe", "complete"):
+            p.add_argument("--submit", required=name != "plan", help="JSON file or - for standard input")
+        if name == "export":
+            p.add_argument("--format", choices=("pdf",), default="pdf")
+    p = commands.add_parser("events", parents=[common], help="completion and failure notifications")
+    p.add_argument("--after", type=int, default=0)
+    p.add_argument("--follow", action="store_true", help="stream new notifications until interrupted")
+    for name, help_text in (
+        ("notes", "read a completed video note"),
+        ("chapters", "show the timeline of a completed note"),
+        ("ingest", "preview or write drafts from a completed note"),
+    ):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("id", type=int)
+        if name == "ingest":
+            p.add_argument("--write", action="store_true", help="write reviewed drafts, never promote")
+    for name in ("search", "ask"):
+        p = commands.add_parser(name, parents=[common], help="find timestamped evidence for a question")
+        p.add_argument("query")
+        p.add_argument("--job", type=int)
+        p.add_argument("--limit", type=_limit, default=8)
+    commands.add_parser("list", parents=[common], help="show queue order, processing stages and results")
+    commands.add_parser("pause", parents=[common], help="finish active attempts and stop taking new jobs")
+    commands.add_parser("resume", parents=[common], help="unpause and restart any interrupted work")
+    for name, help_text in (
+        ("analyze", "generate notes for prepared personal evidence"),
+        ("show", "show a job and its snapshot directory"),
+        ("retry", "queue a failed job again"),
+        ("prioritize", "move a waiting job to the front"),
+        ("remove", "remove a non-running job and clean up any temporary work evidence"),
+    ):
+        commands.add_parser(name, parents=[common], help=help_text).add_argument("id", type=int)
+
+
 def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> int:
     parser = argparse.ArgumentParser(prog="neumann", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -89,10 +172,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
     p.add_argument("--brief", action="store_true", help="only print the vault path and deployment")
-    p = sub.add_parser("video", parents=[vault], help="preview or write reviewed lecture drafts")
-    p.add_argument("bundle", type=Path, help="snapshot directory returned by the video skill")
-    p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
-    p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
+    _video_commands(sub, vault)
     p = sub.add_parser("check", parents=[vault], help="validate drafts as they would be once promoted")
     p.add_argument("drafts", nargs="*", help="draft ids (default: all)")
     p = sub.add_parser("promote", parents=[vault], help="YOU approve a draft into wiki/ (asks at a terminal)")
@@ -176,6 +256,13 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--label", help="run name in evals/results.md, e.g. codex or claude")
     p.add_argument("--record", action="store_true", help="append the score to evals/results.md")
 
+    # Keep the original reviewed import syntax alongside the queue subcommands.
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["video"]:
+        _, rest = vault.parse_known_args(argv[1:])
+        options = rest[:rest.index("--")] if "--" in rest else rest
+        if rest[:1] != ["import"] and any(a.partition("=")[0] == "--plan" for a in options):
+            argv = ["video", "import", *argv[1:]]
     args = parser.parse_args(argv)
     if args.command == "schema":
         print(SCHEMA.read_text(encoding="utf-8"), end="")
@@ -192,6 +279,8 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         for path, status in install_instructions(args.file or default_instruction_files(Path.home())):
             print(f"{status:9} {path}")
         return 0
+    if args.command == "video" and args.action in ("login", "logout"):
+        return _video_auth(args)
 
     try:
         root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home()).resolve()
@@ -349,7 +438,90 @@ def _status(args, root: Path, today: date, confirm) -> int:
     return 0
 
 
+def _video_auth(args) -> int:
+    # Login belongs to the user and works before vault setup. Respect offline vaults.
+    try:
+        root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home())
+        if load_config(root.resolve()).deployment != "personal":
+            print("neumann: video login requires a personal deployment", file=sys.stderr)
+            return 1
+    except VaultNotFound:
+        pass
+    except (ValueError, OSError):
+        print("neumann: cannot read vault settings", file=sys.stderr)
+        return 1
+    script = skills_source() / "neumann-video" / "scripts" / "bilibili_auth.py"
+    action = "status" if args.action == "login" and args.status else args.action
+    try:
+        return subprocess.run([sys.executable, str(script), action]).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        print("neumann: cannot launch the video skill", file=sys.stderr)
+        return 1
+
+
 def _video(args, root: Path, today: date, confirm) -> int:
+    if args.action in ("notes", "chapters", "search", "ingest"):
+        from neumann.video_library import job_note, search_notes, suggest
+        try:
+            if args.action == "ingest":
+                result = suggest(root, args.id, today, args.write)
+            elif args.action == "chapters":
+                _, data, evidence = job_note(root, args.id)
+                result = [{"topic": m["topic"], "start": m["start"], "end": m["end"],
+                           "url": evidence.link(m["start"])} for m in data["moments"]]
+                if not args.json:
+                    for chapter in result:
+                        print(f"{chapter['start']}s–{chapter['end']}s  {chapter['topic']}  {chapter['url'] or ''}")
+                    return 0
+            elif args.action == "notes":
+                folder, data, _ = job_note(root, args.id)
+                if not args.json:
+                    print((folder / "note.md").read_text(encoding="utf-8"))
+                    return 0
+                result = {"path": str(folder / "note.md"), "analysis": data}
+            else:
+                result = search_notes(root, args.query, args.limit, args.job)
+                if not args.json:
+                    if not result:
+                        print("No matching video evidence.")
+                    for item in result:
+                        stamp = f"{item['seconds']}s" if item["seconds"] is not None else ""
+                        print(f"{item['title']}  {item['kind']}  {stamp}  {item['url'] or item['note']}")
+                        print(f"  {item['text']}")
+                    return 0
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+            raise WorkflowError(f"cannot read video library: {exc}") from exc
+    if args.action != "import":
+        # Keep media and provider execution in the portable video skill.
+        name = "video_notes.py" if args.action == "ask" else "video_queue.py"
+        script = skills_source() / "neumann-video" / "scripts" / name
+        try:
+            if getattr(args, "submit", None):
+                try:
+                    raw = sys.stdin.read() if args.submit == "-" else Path(args.submit).read_text(encoding="utf-8")
+                    args.submit = json.loads(raw)
+                    if not isinstance(args.submit, dict) or not args.submit:
+                        raise ValueError
+                except (ValueError, OSError):
+                    raise WorkflowError("expected a non-empty JSON object for --submit") from None
+            if args.action == "events" and args.follow:
+                return subprocess.run([sys.executable, str(script), str(root)],
+                                      input=json.dumps(vars(args)), encoding="utf-8").returncode
+            result = subprocess.run([sys.executable, str(script), str(root)],
+                                    input=json.dumps(vars(args)), capture_output=True, encoding="utf-8")
+        except KeyboardInterrupt:
+            return 130
+        except OSError as exc:
+            raise WorkflowError(f"cannot launch the video skill: {exc}") from exc
+        if result.returncode:
+            raise WorkflowError(result.stderr.strip() or "video queue failed")
+        print(result.stdout, end="")
+        return 0
+
     from neumann.video import import_video
 
     try:

@@ -144,6 +144,72 @@ approved local files with offline dependencies. The agent removes temporary
 media under `.git/neumann-video/` after review and cites a versioned work URL.
 If running the helper manually, remove the reported work directory after use.
 
+### Queue videos for later
+
+Ask your agent to “queue these lectures”, “show me what's ready” or “summarize
+video 3”. You can also add files, YouTube and Bilibili links directly. Each add returns
+job IDs right away, even while other videos are processing.
+
+For Bilibili captions that require login, run `neumann video login bilibili`
+with the [video extra](agent-core/docs/video-pipeline.md#sign-in-to-bilibili).
+On Linux or WSLg this opens Bilibili's official page in a dedicated Chrome
+profile when needed. Use `neumann video login bilibili --status` to verify access.
+
+```bash
+neumann video add ./lecture.mp4 "./second lecture.mp4"
+neumann video add --file watchlist.txt
+neumann video add --public "https://www.youtube.com/watch?v=VIDEO_ID"
+neumann video list
+neumann video show 3 --json
+```
+
+Put one source per line in a UTF-8 watchlist. Blank lines and lines starting
+with `#` are ignored. Relative paths start in the watchlist's directory.
+Keep files available until processing finishes. Use a local file for private,
+signed or other unsupported media to keep potential access tokens out of the queue.
+
+Local extraction is the default. Use `--public` only for a batch of confirmed
+public YouTube links you permit Gemini to analyze. Download, local media, Gemini and
+notes workers can run concurrently. If Gemini is unavailable, the same job
+joins the local queue. Workers detach from the terminal and exit when idle.
+Matching active jobs share an ID. Completed personal snapshots are checked
+and reused unless you pass `--refresh`.
+
+| Command | Effect |
+| --- | --- |
+| `neumann video list` | See running stages, waiting jobs, ready results and failures. |
+| `neumann video show 3` | Find the prepared directory, actual provider and any fallback. |
+| `neumann video prioritize 3` | Put a waiting job first for its worker. |
+| `neumann video pause` | Finish active attempts and hold new jobs. |
+| `neumann video resume` | Unpause or restart unfinished work after a reboot or interruption. |
+| `neumann video retry 3` | Retry from the failed stage using any retained checkpoints. |
+| `neumann video remove 3` | Remove a non-running job. Personal snapshots and original files stay intact. |
+
+Every queue command supports `--json`. Queue state lives under
+`.git/neumann/video-queue/` in the initialized vault and stays on this machine.
+After a restart, run `resume` or add another batch to restart the workers.
+Queued downloads keep partial files for yt-dlp to resume when the source
+supports it. Use `neumann video events --follow` for completion and failure alerts.
+
+For a personal study library, use `neumann video add --notes ./lecture.mp4`.
+The default personal workflow discovers timed speech first. At
+`awaiting_planning` your agent can inspect previews or documents and choose
+how much media to acquire. At `awaiting_understanding` it reads the complete
+context and submits the study note. Both roles can use configured local models.
+Install the `video` extra for adaptive frame processing and slide export.
+Analysis uses one context for the whole video. For a **completed** job,
+`neumann video notes 3` shows a searchable article organized by idea.
+`neumann video chapters 3` lists timed passages, and `neumann video notes 3 --json`
+includes the supporting evidence and practice questions. See the
+[video pipeline guide](agent-core/docs/video-pipeline.md) for local model
+setup, text mode, download recovery, Q&A and draft review.
+
+**Ready** means the evidence is available for review. Ask for a summary or
+import when you want one. The queue never writes drafts. Work vaults accept
+approved local files only, run offline and hold temporary evidence under
+`.git/neumann-video/` until review. Run `remove` for that work job after
+review to delete its temporary folder.
+
 ## Personalize the Mentor
 
 Try “Help me debug this. Give me one hint and let me predict the result.”

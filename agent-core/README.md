@@ -8,6 +8,8 @@ uv run neumann lint --vault ../vault-personal
 
 See `AGENTS.md` for commands and layout, and `schema/page-schema.md` for the page contract.
 
+See the [video pipeline guide](docs/video-pipeline.md) for the queue, resumable downloads, study notes and draft review.
+
 ## Optional Gemini key for personal YouTube videos
 
 Save `NEUMANN_GEMINI_FREE_KEY=your-key` once in `agent-core/.env` using a dedicated

@@ -10,6 +10,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import bilibili_auth
+
 
 class MediaError(Exception):
     pass
@@ -19,7 +21,31 @@ class CommandFailed(MediaError):
     """The tool started but returned a nonzero status."""
 
 
-def run(program, *args, timeout=600):
+class CommandTimeout(MediaError):
+    """The tool did not finish within its time limit."""
+
+
+def yt_credentials(url, *, verify=False):
+    try:
+        return bilibili_auth.yt_dlp_args(url, verify=verify)
+    except bilibili_auth.LoginError as error:
+        raise MediaError(str(error)) from None
+
+
+def is_bilibili(url):
+    return bilibili_auth.VIDEO.fullmatch(url) is not None
+
+
+def is_youtube(url):
+    return re.fullmatch(r"https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}", url) is not None
+
+
+def yt_transfer_args(url):
+    # Older yt-dlp executables on PATH can send an unbounded request even on resume.
+    return ["--http-chunk-size", "10M"] if is_bilibili(url) else []
+
+
+def run(program, *args, timeout=600, binary=False, subtitle_info=None):
     # Media names and URLs are arguments only. Keep the program list closed,
     # use no shell, and never pass the video skill's key to subprocesses.
     env = {k: v for k, v in os.environ.items() if k != "NEUMANN_GEMINI_FREE_KEY"}
@@ -31,7 +57,20 @@ def run(program, *args, timeout=600):
         elif program == "ffprobe":
             result = subprocess.run(["ffprobe", *args], **options)
         elif program == "yt-dlp":
-            result = subprocess.run(["yt-dlp", *args], **options)
+            url = args[-1] if len(args) >= 2 and args[-2] == "--" else ""
+            if subtitle_info is not None:
+                # Pass a single track by pipe. Signed URLs must stay out of argv and files.
+                del options["stdin"]
+                options["input"] = json.dumps(subtitle_info).encode()
+            # Catch an expired login before missing captions trigger a media download.
+            credentials = yt_credentials(url, verify="--write-subs" in args)
+            result = subprocess.run(["yt-dlp", *credentials, *args], **options)
+        elif program == "pdftotext":
+            result = subprocess.run(["pdftotext", *args], **options)
+        elif program == "pdftoppm":
+            result = subprocess.run(["pdftoppm", *args], **options)
+        elif program == "tesseract":
+            result = subprocess.run(["tesseract", *args], **options)
         elif program == "uv":
             result = subprocess.run(["uv", *args], **options)
         else:
@@ -39,28 +78,48 @@ def run(program, *args, timeout=600):
     except FileNotFoundError:
         raise MediaError(f"{program} is missing. Install it and retry.") from None
     except subprocess.TimeoutExpired:
-        raise MediaError(f"{program} timed out after {timeout}s") from None
+        raise CommandTimeout(f"{program} timed out after {timeout}s") from None
     except subprocess.CalledProcessError as error:
         # Tool output may contain signed media URLs.
+        if (program == "yt-dlp" and is_youtube(url)
+                and b"sign in to confirm" in (error.stderr or b"").lower()):
+            raise MediaError("YouTube requires sign-in verification. Retry later or provide a local video "
+                             "with an SRT/VTT sidecar.") from None
         raise CommandFailed(f"{program} failed (exit {error.returncode})") from None
-    return result.stdout.decode("utf-8", errors="replace")
+    return result.stdout if binary else result.stdout.decode("utf-8", errors="replace")
+
+
+def subtitle_languages(url, language):
+    if is_bilibili(url):
+        if not language:
+            return "zh-Hans,zh,ai-zh,en"
+        if language.lower().split("-")[0] == "zh":
+            return ",".join(dict.fromkeys([language, "zh-Hans", "zh", "ai-zh"]))
+    return language
 
 
 def download(url, folder, language):
     options = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
-               "--no-simulate", "--print", "after_move:filepath", "--no-progress",
+               *yt_transfer_args(url), "--no-simulate", "--print", "after_move:filepath", "--no-progress",
                "-f", "bv*[height<=720]+ba/b[height<=720]/b/bv", "-o", str(folder / "video.%(ext)s")]
-    subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
-    if language:
-        subtitles.extend(["--sub-langs", language])
-    try:
-        output = run(*options, *subtitles, "--", url, timeout=1800)
-    except CommandFailed:
+    attempts = [[]]
+    if is_youtube(url):
+        import youtube_captions
+        youtube_captions.fetch(url, folder, language)
+    else:
         # Some sites rate-limit caption requests separately from the video.
+        subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
+        languages = subtitle_languages(url, language)
+        if languages:
+            subtitles.extend(["--sub-langs", languages])
+        attempts.insert(0, subtitles)
+    for flags in attempts:
         try:
-            output = run(*options, "--", url, timeout=1800)
+            output = run(*options, *flags, "--", url, timeout=1800)
+            break
         except CommandFailed as error:
-            raise MediaError(f"{error}. Check video access and yt-dlp version or provide a local video.") from None
+            if not flags:
+                raise MediaError(f"{error}. Check video access and yt-dlp version or provide a local video.") from None
     media = Path(output.strip())
     if media.parent != folder or not media.is_file() or media.is_symlink():
         raise MediaError("yt-dlp did not return a single video")
@@ -87,8 +146,10 @@ def language_rank(tag, requested):
     tag, requested = normalize(tag), normalize(requested)
     if not requested or tag == requested:
         return 0
-    if tag in ("", "und"):
+    if tag == "ai-zh" and requested.split("-")[0] == "zh":
         return 2
+    if tag in ("", "und"):
+        return 3
     if tag.split("-")[0] == requested.split("-")[0]:
         return 1
     return None
@@ -123,7 +184,7 @@ def captions(media, streams, language):
         yield path, stream, kind
 
 
-def transcribe(media, scratch, offline):
+def transcribe(media, scratch, offline, model="small", device="cpu"):
     audio = scratch / "speech.wav"
     ffmpeg(media, "-vn", "-ac", "1", "-ar", "16000", audio)
     try:
@@ -135,14 +196,14 @@ def transcribe(media, scratch, offline):
         # isolated from Neumann and avoid executing any project in the cwd.
         try:
             return run("uv", "run", "--no-project", "--python", "3.13", "--with", "faster-whisper",
-                       "python", Path(__file__).resolve(), audio, timeout=3600)
+                       "python", Path(__file__).resolve(), model, device, audio, timeout=3600)
         except MediaError as error:
             raise MediaError(f"{error}. Check access to faster-whisper and its small model or supply SRT/VTT.") from None
-    return recognize(WhisperModel, audio, offline)
+    return recognize(WhisperModel, audio, offline, model, device)
 
 
-def recognize(model_class, audio, offline):
-    model = model_class("small", device="cpu", compute_type="int8", local_files_only=offline)
+def recognize(model_class, audio, offline, model="small", device="cpu"):
+    model = model_class(model, device=device, compute_type="int8" if device == "cpu" else "default", local_files_only=offline)
     segments, _ = model.transcribe(str(audio), vad_filter=True)
     return "".join(f"[{s.start:.2f}s – {s.end:.2f}s] {s.text.strip()}\n" for s in segments)
 
@@ -177,47 +238,100 @@ def frame_times(media, duration, limit):
             yield round(start + offset, 3)
 
 
-def extract(source, output, *, language, limit, offline):
+def probe(media, *, audio_ok=False):
+    data = json.loads(run("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                          "-show_entries", "format=duration:stream=index,codec_type:stream_tags=language",
+                          "-of", "json", media))
+    streams = data.get("streams", [])
+    duration = float(data.get("format", {}).get("duration", 0))
+    accepted = {"video", "audio"} if audio_ok else {"video"}
+    if not math.isfinite(duration) or duration <= 0 or not any(s["codec_type"] in accepted for s in streams):
+        raise MediaError("Expected finite media with a duration")
+    return duration, streams
+
+
+def caption_text(media, scratch, streams, language, offline, progress, options, subtitles):
+    candidates = [(path, "0:s:0", "platform") for _, path in subtitles]
+    if media:
+        candidates.extend(captions(media, streams, language))
+    for path, stream, kind in candidates:
+        try:
+            text = ffmpeg(path, "-map", stream, "-f", "srt", "-")
+        except CommandFailed:
+            continue
+        if text.strip():
+            return text, kind
+    if any(s["codec_type"] == "audio" for s in streams):
+        if progress:
+            progress("transcribing")
+        return transcribe(media, scratch, offline, options.get("whisper_model", "small"),
+                          options.get("device", "cpu")), "faster-whisper"
+    return "", "none"
+
+
+def extract(source, output, *, language, limit, offline, progress=None, job=None, options=None):
+    options = options or {}
+    text_only = options.get("mode") == "text"
     with TemporaryDirectory(dir=output) as temp:
         scratch = Path(temp)
-        media = source if isinstance(source, Path) else download(source, scratch, language)
-        probe = json.loads(run("ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-                               "-show_entries", "format=duration:stream=index,codec_type:stream_tags=language",
-                               "-of", "json", media))
-        streams = probe.get("streams", [])
-        duration = float(probe.get("format", {}).get("duration", 0))
-        if not math.isfinite(duration) or duration <= 0 or not any(s["codec_type"] == "video" for s in streams):
-            raise MediaError("Expected a finite video with a duration")
-        transcript, origin = "", "none"
-        for path, stream, kind in captions(media, streams, language):
-            try:
-                transcript = ffmpeg(path, "-map", stream, "-f", "srt", "-")
-            except CommandFailed:
-                continue
-            if transcript.strip():
-                origin = kind
-                break
-        if not transcript.strip() and any(s["codec_type"] == "audio" for s in streams):
-            transcript = transcribe(media, scratch, offline)
-            origin = "faster-whisper"
+        remote = None
+        if isinstance(source, Path):
+            media = source
+        elif job and not offline:
+            from video_download import fetch
+            remote = fetch(job.downloads, source, options.get("mode", "default"), language, progress)
+            media = remote.media
+        else:
+            media = download(source, scratch, language)
+        if progress:
+            progress("captions")
+        duration, streams = probe(media, audio_ok=text_only) if media else (remote.duration, [])
+        def get_text():
+            return caption_text(media, scratch, streams, language, offline, progress, options,
+                                remote.subtitles if remote else [])
+        if job and not offline:
+            from video_download import save
+            checkpoint = job.checkpoints / "transcript.json"
+            if checkpoint.exists():
+                transcript, origin = json.loads(checkpoint.read_text())
+            else:
+                transcript, origin = get_text()
+                save(checkpoint, [transcript, origin])
+        else:
+            transcript, origin = get_text()
+        timeline = {"duration_seconds": duration, "frames": [], "caption_source": origin,
+                    "transcript": "transcript.txt" if transcript.strip() else None}
+        if remote and remote.title:
+            timeline["title"] = remote.title
         if transcript.strip():
             (output / "transcript.txt").write_text(transcript, encoding="utf-8")
-
-        frames = []
+        if text_only:
+            if not transcript.strip():
+                raise MediaError("no usable captions or speech for text mode")
+            return timeline
+        if progress:
+            progress("frames")
         (output / "frames").mkdir()
-        for i, seconds in enumerate(frame_times(media, duration, limit)):
+        if options.get("mode") == "multimodal":
+            import visuals
+            samples = visuals.sample(media, duration, limit, options["interval"])
+        else:
+            samples = [(t, None) for t in frame_times(media, duration, limit)]
+        for i, (seconds, importance) in enumerate(samples):
             name = f"frames/{i:03}.jpg"
             ffmpeg(media, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=min(1280\\,iw):-2",
                    "-q:v", "2", output / name, seek=seconds)
             if (output / name).is_file():
-                frames.append({"seconds": seconds, "file": name})
-        if not frames:
+                frame = {"seconds": seconds, "file": name}
+                if importance is not None:
+                    frame["importance"] = importance
+                timeline["frames"].append(frame)
+        if not timeline["frames"]:
             raise MediaError("Could not decode any frames")
-        return {"duration_seconds": duration, "frames": frames, "caption_source": origin,
-                "transcript": "transcript.txt" if transcript.strip() else None}
+        return timeline
 
 
 if __name__ == "__main__":
     from faster_whisper import WhisperModel
 
-    print(recognize(WhisperModel, Path(sys.argv[1]), False))
+    print(recognize(WhisperModel, Path(sys.argv[3]), False, sys.argv[1], sys.argv[2]))
