@@ -33,6 +33,10 @@ def render(data, evidence):
         lines.extend([f"### {label} · {_plain(moment['topic'])}", "", _plain(moment["claim"]), ""])
         if moment.get("visual"):
             lines.extend([_plain(moment["visual"]), ""])
+        for ref in moment.get("sources", []):
+            page = next(p for p in evidence.manifest["documents"] if p["id"] == ref)
+            lines.extend([f"Source · {_plain(page['source'])} · page {page['page']} · "
+                          f"{_plain(data['snapshot'])}/{_plain(page['file'])}", ""])
         if "image" in moment:
             lines.extend([f"![Frame]({moment['image']})", ""])
     for key, title in [("concepts", "Concepts"), ("prerequisites", "Prerequisites"), ("questions", "Practice")]:
@@ -82,26 +86,20 @@ def job_note(root, job_id):
     return folder, data, evidence
 
 
-def _cues(path):
-    def seconds(s):
-        h, m, sec = s.replace(",", ".").split(":")
-        return int(h) * 3600 + int(m) * 60 + float(sec)
-    for block in re.split(r"\n\s*\n", path.read_text(encoding="utf-8")):
-        match = re.search(r"^([\d:,.]+) --> [\d:,.]+\s*\n(.+)", block, re.M | re.S)
-        if match:
-            yield seconds(match[1]), " ".join(match[2].split())
-        else:
-            for start, text in re.findall(r"^\[([\d.]+)s – [\d.]+s\] (.+)", block, re.M):
-                yield float(start), text
-
-
 def _entries(data, evidence):
     yield "note", 0, " ".join([data["summary"], *data["concepts"], *data["prerequisites"], *data["questions"]])
     for m in data["moments"]:
         yield "chapter", m["start"], " ".join([m["topic"], m["claim"], m.get("visual", "")])
     if "transcript.txt" in evidence.files:
-        for start, text in _cues(evidence.folder / "transcript.txt"):
+        from neumann.video_evidence import cues
+        for start, _, text in cues((evidence.folder / "transcript.txt").read_text(encoding="utf-8")):
             yield "transcript", start, text
+    for page in evidence.manifest.get("documents", []):
+        if page["text"]:
+            yield "document:" + page["id"], page.get("seconds"), page["source"] + " " + page["text"]
+    for frame in evidence.data.get("frames", []):
+        if frame.get("ocr"):
+            yield frame["kind"], frame["seconds"], frame["ocr"]
 
 
 def _database(root):
@@ -147,7 +145,7 @@ def index_library(root, *, required=None):
                     old.pop(name)
                     continue
                 data, evidence = read_note(root, file.parent)
-                rows = [(name, kind, seconds, evidence.link(seconds), tokenize(data["title"]), tokenize(text))
+                rows = [(name, kind, seconds, evidence.link(seconds) if seconds is not None else None, tokenize(data["title"]), tokenize(text))
                         for kind, seconds, text in _entries(data, evidence)]
             except (WorkflowError, OSError, ValueError, KeyError, TypeError):
                 # Drop stale hits without blocking searches in unrelated recordings.
@@ -205,7 +203,7 @@ def suggest(root, job_id, today: date, write=False):
                                          "moments": []})
         if topic["title"].casefold() != title.casefold():
             raise WorkflowError("ambiguous topic ID, supply a reviewed import plan")
-        row = {k: moment[k] for k in ("start", "end", "evidence") if k in moment}
+        row = {k: moment[k] for k in ("start", "end", "evidence", "sources") if k in moment}
         row["claim"] = _plain(moment["claim"])
         if row not in topic["moments"]:
             topic["moments"].append(row)

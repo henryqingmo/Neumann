@@ -2,6 +2,8 @@
 
 Use the absolute directory returned by `scripts/video.py`. The agent reviews the evidence and supplies a short plan. The CLI validates the snapshot, builds Markdown and checks the proposed dependency graph offline. It cannot determine whether a claim is true.
 
+Adaptive videos can also cite verified attachments. Add `"sources":["d1:p2"]` to a moment for page two of document d1, using an ID from `neumann video evidence ID`. Each reference adds a separate source with a content hash to the draft. Retain the original recording citation for the timed claim.
+
 ## Find existing coverage
 
 Run `neumann search --source "<resource>" --all --json` for the canonical YouTube URL, versioned work pointer or inspected personal file. Then run `neumann search "<topic>" --related 3 --json`. Read relevant pages, including engineering procedures or services. Reuse IDs for the same topic. Compare any new claims against existing evidence and flag conflicts for review.

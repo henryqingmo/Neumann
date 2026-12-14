@@ -1,5 +1,4 @@
 """One personal recording per request. Only this skill knows the local model protocol."""
-import base64
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -19,7 +18,7 @@ from neumann.video_library import index_library, render, read_note, search_notes
 import gemini_video
 import local_media
 from video_download import digest, save
-import visuals
+import context_builder
 
 
 class NoteError(local_media.MediaError):
@@ -72,36 +71,7 @@ def runner(root):
 
 
 def context(evidence, settings, title):
-    transcript = ""
-    if evidence.data.get("transcript"):
-        if "transcript.txt" not in evidence.files:
-            raise NoteError("missing transcript, prepare the evidence again")
-        transcript = (evidence.folder / "transcript.txt").read_text(encoding="utf-8")
-    text = PROMPT + json.dumps({"source_title": title, "duration_seconds": evidence.data["duration_seconds"],
-                                "captions": evidence.data["caption_source"]}, ensure_ascii=False) + "\n" + transcript
-    # Conservative UTF-8 byte allowance, chat framing and output reserve. Never slice speech.
-    available = settings["context_tokens"] - settings["output_tokens"] - 512 - len(text.encode())
-    if available < 0:
-        raise NoteError("full transcript exceeds context budget. Use a larger context and retry.")
-    count = min(available // settings["image_tokens"], settings["max_images"])
-    frames = evidence.data["frames"]
-    if frames and not count:
-        raise NoteError("no context left for images. Increase context or request text mode.")
-    if not transcript.strip() and not frames:
-        raise NoteError("no media evidence to analyze")
-    if any(f["file"] not in evidence.files or not re.fullmatch(r"frames/\d{3}\.jpg", f["file"])
-           for f in frames):
-        raise NoteError("invalid frame reference")
-    selected = [f for f, _ in visuals.spread([(f, f.get("importance", 0)) for f in frames], count * 4)]
-    content = text
-    if selected:
-        content = [{"type": "text", "text": text}]
-        for i in range(0, len(selected), 4):
-            data = visuals.grid(evidence.folder, selected[i:i+4])
-            url = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
-            content.append({"type": "image_url", "image_url": {"url": url}})
-    return {"model": settings["model"], "max_tokens": settings["output_tokens"],
-            "messages": [{"role": "user", "content": content}], "stream": False}, selected
+    return context_builder.build(evidence, settings, title, PROMPT)
 
 
 def infer(config, payload):
