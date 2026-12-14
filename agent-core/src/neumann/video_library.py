@@ -14,7 +14,7 @@ from neumann.index import SEPARATOR, tokenize
 from neumann.page import read_frontmatter
 from neumann.retrieval import _expression
 from neumann.vault import load_config, page_files, slugify
-from neumann.video import Evidence, _clock, import_video
+from neumann.video import Evidence, import_video
 
 
 def _plain(value):
@@ -22,28 +22,24 @@ def _plain(value):
     return re.sub(r"([\\\[\]*\x60_#])", r"\\\1", html.escape(" ".join(value.split()), quote=False))
 
 
+def _legacy_sections(moments):
+    """Keep old responses readable without requiring another model call."""
+    topics = defaultdict(list)
+    for moment in moments:
+        topics[moment["topic"]].append(moment["claim"])
+    return [{"heading": topic, "paragraphs": claims} for topic, claims in topics.items()]
+
+
 def render(data, evidence):
-    lines = [f"# {_plain(data['title'])}", "", "> Generated study notes. Verify against the recording.",
-             "", _plain(data["summary"]), "", "## Timeline", ""]
-    for moment in data["moments"]:
-        start = moment["start"]
-        label = f"{_clock(start)}–{_clock(moment['end'])}"
-        if evidence.url:
-            label = f"[{label}]({evidence.link(start)})"
-        lines.extend([f"### {label} · {_plain(moment['topic'])}", "", _plain(moment["claim"]), ""])
-        if moment.get("visual"):
-            lines.extend([_plain(moment["visual"]), ""])
-        for ref in moment.get("sources", []):
-            page = next(p for p in evidence.manifest["documents"] if p["id"] == ref)
-            lines.extend([f"Source · {_plain(page['source'])} · page {page['page']} · "
-                          f"{_plain(data['snapshot'])}/{_plain(page['file'])}", ""])
-        if "image" in moment:
-            lines.extend([f"![Frame]({moment['image']})", ""])
-    for key, title in [("concepts", "Concepts"), ("prerequisites", "Prerequisites"), ("questions", "Practice")]:
-        if data.get(key):
-            lines.extend([f"## {title}", "", *(f"- {_plain(s)}" for s in data[key]), ""])
-    lines.append(f"Evidence · {data['provider']} · {_plain(data['snapshot'])}")
-    return "\n".join(lines) + "\n"
+    """The article follows the argument. Timed passages stay in the evidence index."""
+    title = _plain(data["title"])
+    if evidence.url:
+        title = f"[{title}]({evidence.url})"
+    blocks = [f"# {title}", _plain(data["summary"])]
+    for section in data.get("sections") or _legacy_sections(data["moments"]):
+        blocks.append(f"## {_plain(section['heading'])}")
+        blocks.extend(_plain(p) for p in section["paragraphs"])
+    return "\n\n".join(blocks) + "\n"
 
 
 def _check_personal(root):
@@ -88,6 +84,9 @@ def job_note(root, job_id):
 
 def _entries(data, evidence):
     yield "note", 0, " ".join([data["summary"], *data["concepts"], *data["prerequisites"], *data["questions"]])
+    for section in data.get("sections", []):
+        # A single argument may draw on distant passages. Only chapters have a precise start.
+        yield "section", None, " ".join([section["heading"], *section["paragraphs"]])
     for m in data["moments"]:
         yield "chapter", m["start"], " ".join([m["topic"], m["claim"], m.get("visual", "")])
     if "transcript.txt" in evidence.files:

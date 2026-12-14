@@ -287,9 +287,11 @@ context_tokens={budget}
 
 
 ANSWER = {"title": "Queue tutorial", "conclusion": "Use FIFO.", "reasoning": "Arrival order.",
+          "sections": [{"heading": "Who gets served first?",
+                        "paragraphs": ["Imagine a checkout line.", "The first customer leaves first."]}],
           "qualification": "", "moments": [
-              {"topic": "FIFO", "start": 0, "end": 1, "claim": "First in.", "visual": ""},
-              {"topic": "FIFO", "start": 2, "end": 3, "claim": "First out.", "visual": "Blue slide."}],
+              {"section": 1, "topic": "FIFO", "start": 0, "end": 1, "claim": "First in.", "visual": ""},
+              {"section": 1, "topic": "FIFO", "start": 2, "end": 3, "claim": "First out.", "visual": "Blue slide."}],
           "concepts": ["FIFO"], "prerequisites": ["Queue"], "questions": ["Which leaves first?"]}
 
 
@@ -316,8 +318,13 @@ def test_cli_complete_one_context_notes_search_and_import(vault, clip, capsys):
         assert grid["image_url"]["url"].startswith("data:image/jpeg;base64,")
         note = command(capsys, "notes", "1")
         rendered = Path(note["path"]).read_text()
-        assert "00:02" in rendered and "Queue tutorial" in rendered and "images/001.jpg" in rendered
+        assert rendered == ("# Queue tutorial\n\nUse FIFO. Arrival order.\n\n"
+                            "## Who gets served first?\n\nImagine a checkout line.\n\n"
+                            "The first customer leaves first.\n")
+        assert note["analysis"]["moments"][1]["image"] == "images/001.jpg"
         assert (Path(note["path"]).parent / "images/001.jpg").is_file()
+        hit = command(capsys, "search", "checkout", "--job", "1")[0]
+        assert hit["kind"] == "section" and hit["seconds"] is None and hit["url"] is None
         event = command(capsys, "events")["events"][-1]
         assert event["status"] == "completed"
         assert command(capsys, "events", "--after", str(event["seq"])) == {"events": []}
@@ -455,7 +462,9 @@ def test_gemini_single_pass_and_qa_with_citations(vault, capsys, monkeypatch):
         q.drain(vault, db, "notes")
         assert q.get(db, 1)["status"] == "completed" and calls == [URL]
     note = command(capsys, "notes", "1")
-    assert URL + "&t=2s" in Path(note["path"]).read_text()
+    article = Path(note["path"]).read_text()
+    assert f"# [Queue tutorial]({URL})" in article and "## Who gets served first?" in article
+    assert "&t=" not in article
     assert command(capsys, "chapters", "1")[1]["url"] == URL + "&t=2s"
     hits = command(capsys, "ask", "FIFO", "--job", "1")
     assert hits["answer"] is None and hits["evidence"]

@@ -294,9 +294,18 @@ neumann video ask "How does backpressure work?" --job 3
 neumann video ingest 3
 ```
 
-A `completed` job has a Markdown note, structured analysis and any illustrations
-under `notes/videos/`. A local SQLite FTS5 index covers summaries, chapters and
-transcript cues, OCR and document text from published notes. `ask` retrieves matching evidence and
+A `completed` job saves a standalone Markdown article under `notes/videos/`.
+`neumann video notes ID` shows a short lead and sections organized by idea.
+The title links to the original recording when a canonical URL is available.
+Examples and counterarguments from different parts of a recording can appear
+in the same section. Timecodes, frame references and study questions stay
+in `analysis.json`, available through `notes ID --json`. Each new article
+moment uses a 1-based `section` number. `chapters ID` lists the passages in
+playback order. Existing notes remain unchanged.
+
+A local SQLite FTS5 index covers summaries, article sections, chapters,
+transcript cues, OCR and document text from published notes. Section matches
+have no single timestamp. `ask` retrieves matching evidence and
 uses the local runner for a cited answer when configured. Without it, inspect
 the matches with your agent. Follow-up questions are separate from note generation.
 

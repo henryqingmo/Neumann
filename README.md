@@ -197,8 +197,10 @@ The default personal workflow discovers timed speech first. At
 how much media to acquire. At `awaiting_understanding` it reads the complete
 context and submits the study note. Both roles can use configured local models.
 Install the `video` extra for adaptive frame processing and slide export.
-Analysis uses one context for the whole video. A **completed** job has
-searchable notes, timestamps and practice questions. See the
+Analysis uses one context for the whole video. For a **completed** job,
+`neumann video notes 3` shows a searchable article organized by idea.
+`neumann video chapters 3` lists timed passages, and `neumann video notes 3 --json`
+includes the supporting evidence and practice questions. See the
 [video pipeline guide](agent-core/docs/video-pipeline.md) for local model
 setup, text mode, download recovery, Q&A and draft review.
 

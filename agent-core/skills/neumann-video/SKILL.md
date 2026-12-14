@@ -53,7 +53,9 @@ Read the JSON result's `directory` and `metadata.json`. Preserve the actual prov
 Lead each summary with the speaker's answer to the main question and the strongest reason they give. Preserve disagreements and caveats. If the evidence only identifies a topic, say what is still unclear.
 When the notes conflict about who made a claim, describe the competing arguments without naming speakers and disclose the uncertainty. If a timestamp spans most of the video or falls outside its known duration, omit it as a locator for a specific claim and flag the gap.
 
-For a summary, answer with timestamped takeaways and stop. For an import, follow `neumann-ingest` step 4. Search by canonical YouTube or Bilibili URL, versioned work pointer or personal evidence path. Search by concept, inspect `neumann related <page> --all` and `neumann deps <page>`, and check pending drafts. Skip unchanged coverage. Read the actual engineering pages before connecting them.
+For a summary, write a standalone article. Open with the subject and central insight. Organize the body around ideas, bringing related passages and later qualifications together. Use informative headings and connected paragraphs. Leave timecodes and frame descriptions in the evidence unless the user requests them. Stop after the summary.
+
+For an import, follow `neumann-ingest` step 4. Search by canonical YouTube or Bilibili URL, versioned work pointer or personal evidence path. Search by concept, inspect `neumann related <page> --all` and `neumann deps <page>`, and check pending drafts. Skip unchanged coverage. Read the actual engineering pages before connecting them.
 
 Synthesize a reviewed JSON plan using [the plan format](references/import.md). The current agent chooses the concepts, checks each claim and proposes questions. Never pass provider output directly as a plan. Use existing page IDs for updates, `links` for navigation and `depends_on` only for prerequisites whose changes could invalidate a claim. Include a procedure only when a matching successful task independently confirms the demonstration.
 

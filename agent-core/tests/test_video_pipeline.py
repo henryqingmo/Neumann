@@ -15,7 +15,8 @@ SCRIPTS = skills_source() / "neumann-video/scripts"
 URL = "https://www.youtube.com/watch?v=abC123-xY_Z"
 NOTE = {"title": "Scheduling", "conclusion": "Queues preserve order.", "reasoning": "FIFO.",
         "qualification": "", "concepts": ["FIFO"], "prerequisites": [], "questions": [],
-        "moments": [{"start": 0, "end": 1, "claim": "First in.", "visual": "", "topic": "FIFO"}]}
+        "sections": [{"heading": "Arrival order", "paragraphs": ["New arrivals join the back."]}],
+        "moments": [{"section": 1, "start": 0, "end": 1, "claim": "First in.", "visual": "", "topic": "FIFO"}]}
 
 
 @pytest.fixture
@@ -92,6 +93,7 @@ def test_interactive_full_workflow(vault, lecture, capsys):
     wait(capsys, "awaiting_understanding")
     packet = cli(capsys, "context", 1)
     assert "QueueTheory" in packet["text"] and "FIFO start" in packet["text"] and "ending" in packet["text"]
+    assert "Organize sections by ideas" in packet["text"] and '"paragraphs"' in packet["text"]
     assert len(packet["images"]) == 2
     evidence = cli(capsys, "evidence", 1)
     assert [row["file"] for row in evidence["visuals"]] == ["frames/000.jpg", "frames/001.jpg", "frames/000.jpg"]
@@ -105,7 +107,9 @@ def test_interactive_full_workflow(vault, lecture, capsys):
     submit(vault, capsys, "complete", response)
     wait(capsys, "completed")
     note = cli(capsys, "notes", 1)
-    assert "handout.md" in Path(note["path"]).read_text()
+    assert "## Arrival order" in Path(note["path"]).read_text()
+    assert note["analysis"]["moments"][0]["sources"] == ["d1:p1"]
+    assert evidence["documents"][0]["source"] == "handout.md"
     assert cli(capsys, "search", "QueueTheory")[0]["kind"] == "document:d1:p1"
     preview = cli(capsys, "ingest", 1)["drafts"]
     assert "documents/d1.txt" in preview["fifo.md"]
@@ -125,8 +129,45 @@ def test_no_video_and_inspect(vault, lecture, capsys):
     wait(capsys, "awaiting_understanding")
     packet = cli(capsys, "context", 1)
     assert not packet["images"]
-    submit(vault, capsys, "complete", {**NOTE, "context_id": packet["context_id"]})
+    response = {**NOTE, "context_id": packet["context_id"],
+                "sections": [{"heading": "The result", "paragraphs": ["Equal priority.", "Stable order."]},
+                             {"heading": "The mechanism", "paragraphs": ["Join at the back."]}],
+                "moments": [{**NOTE["moments"][0], "start": 4, "end": 5},
+                            {**NOTE["moments"][0], "start": 2, "end": 3, "section": 2},
+                            NOTE["moments"][0]]}
+    submit(vault, capsys, "complete", response)
     wait(capsys, "completed")
+    note = cli(capsys, "notes", 1)
+    assert note["analysis"]["sections"] == response["sections"]
+    assert [m["section"] for m in note["analysis"]["moments"]] == [1, 2, 1]
+    assert [c["start"] for c in cli(capsys, "chapters", 1)] == [0, 2, 4]
+    article = Path(note["path"]).read_text()
+    assert article.count("## The result") == 1
+    assert article.index("The result") < article.index("The mechanism")
+
+
+@pytest.mark.parametrize("bad", [
+    {"sections": []}, {"sections": [{"heading": "Heading", "paragraphs": [" "]}]},
+    {"sections": [{"heading": "", "paragraphs": ["Text"]}]},
+    {"sections": NOTE["sections"] * 2},
+    {"moments": [{**NOTE["moments"][0], "section": True}]},
+    {"moments": [{**NOTE["moments"][0], "section": 0}]},
+])
+def test_article_requires_prose_and_valid_section_evidence(vault, bad):
+    import gemini_video
+    with pytest.raises(ValueError):
+        gemini_video.validate({**NOTE, **bad})
+
+
+def test_legacy_note_groups_repeated_concepts_without_playback_labels(vault):
+    from types import SimpleNamespace
+    from neumann.video_library import render
+    moments = [{"topic": topic, "claim": claim} for topic, claim in (
+        ("FIFO", "First in."), ("Priority", "Higher first."), ("FIFO", "First out."))]
+    text = render({"title": "Queues", "summary": "Order matters.", "moments": moments},
+                  SimpleNamespace(url=None))
+    assert text == ("# Queues\n\nOrder matters.\n\n## FIFO\n\nFirst in.\n\nFirst out.\n\n"
+                    "## Priority\n\nHigher first.\n")
 
 
 def test_budget_preserves_entire_transcript_and_required_frames(vault, lecture, capsys):

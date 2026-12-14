@@ -70,9 +70,23 @@ redirect the JSON to a temporary file and read it completely within the same
 context. Do not synthesize a study note from partial material. Report an
 insufficient context window if the complete input cannot fit.
 
-Write the JSON response requested in `text`, add its exact `context_id` and
-submit with `neumann video complete ID --submit - --json` on stdin. For each
-moment cite actual speech or an observed frame at that time. Use `sources`
+Write the JSON response requested in `text`. Give the article a clear title
+and a short opening paragraph. In `sections`, group related arguments and
+examples from across the recording under specific headings. Write connected
+paragraphs for someone who has not seen the video. Include the outcome of
+each story and any evidence that changes an earlier interpretation.
+
+Review the draft before submission. Read just its headings. They should
+convey the main ideas even to a reader unfamiliar with the people involved.
+When several cases illuminate the same question, compare them within that
+section. Move later outcomes next to the claims they qualify. Cut tangents
+that do not help answer the central question.
+
+Keep playback details in `moments`. Set each moment's `section` to the
+1-based number of the section it supports. Every section needs evidence,
+and several distant moments can support the same section. Add the exact
+`context_id` and submit with `neumann video complete ID --submit - --json`
+on stdin. For each moment cite actual speech or an observed frame at that time. Use `sources`
 for matching document IDs such as `["d1:p2"]`. Keep the speaker's claims
 separate from supplementary sources. Check `neumann video show ID --json`.
 Read the finished note and flag any uncertainty. Only create drafts on request.
