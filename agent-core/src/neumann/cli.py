@@ -69,6 +69,13 @@ def _video_commands(sub, vault):
     p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
     p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
 
+    p = commands.add_parser("login", parents=[common], help="sign in to Bilibili in a dedicated Chrome window (Linux/WSLg)")
+    p.add_argument("site", choices=["bilibili"])
+    p.add_argument("--status", action="store_true", help="verify sign-in without opening a window")
+    p.add_argument("--browser", action="store_true", help=argparse.SUPPRESS)  # Former opt-in, now the default.
+    p = commands.add_parser("logout", parents=[common], help="disconnect Neumann and keep the Chrome profile")
+    p.add_argument("site", choices=["bilibili"])
+
     common.add_argument("--json", action="store_true", help="machine-readable queue status")
     for name, help_text in (("add", "queue videos and start background processing"),
                             ("inspect", "discover evidence and wait for an agent plan")):
@@ -272,6 +279,8 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
         for path, status in install_instructions(args.file or default_instruction_files(Path.home())):
             print(f"{status:9} {path}")
         return 0
+    if args.command == "video" and args.action in ("login", "logout"):
+        return _video_auth(args)
 
     try:
         root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home()).resolve()
@@ -427,6 +436,29 @@ def _status(args, root: Path, today: date, confirm) -> int:
     for trust, inferred, signals, page_id in sorted(rows):
         print(f"{trust:10} {inferred:>8} {signals:>7}  {page_id}")
     return 0
+
+
+def _video_auth(args) -> int:
+    # Login belongs to the user and works before vault setup. Respect offline vaults.
+    try:
+        root = resolve_vault(args.vault, env=os.environ, cwd=Path.cwd(), home=Path.home())
+        if load_config(root.resolve()).deployment != "personal":
+            print("neumann: video login requires a personal deployment", file=sys.stderr)
+            return 1
+    except VaultNotFound:
+        pass
+    except (ValueError, OSError):
+        print("neumann: cannot read vault settings", file=sys.stderr)
+        return 1
+    script = skills_source() / "neumann-video" / "scripts" / "bilibili_auth.py"
+    action = "status" if args.action == "login" and args.status else args.action
+    try:
+        return subprocess.run([sys.executable, str(script), action]).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        print("neumann: cannot launch the video skill", file=sys.stderr)
+        return 1
 
 
 def _video(args, root: Path, today: date, confirm) -> int:

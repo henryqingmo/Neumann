@@ -10,6 +10,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import bilibili_auth
+
 
 class MediaError(Exception):
     pass
@@ -17,6 +19,13 @@ class MediaError(Exception):
 
 class CommandFailed(MediaError):
     """The tool started but returned a nonzero status."""
+
+
+def yt_credentials(url, *, verify=False):
+    try:
+        return bilibili_auth.yt_dlp_args(url, verify=verify)
+    except bilibili_auth.LoginError as error:
+        raise MediaError(str(error)) from None
 
 
 def run(program, *args, timeout=600, binary=False):
@@ -31,7 +40,10 @@ def run(program, *args, timeout=600, binary=False):
         elif program == "ffprobe":
             result = subprocess.run(["ffprobe", *args], **options)
         elif program == "yt-dlp":
-            result = subprocess.run(["yt-dlp", *args], **options)
+            url = args[-1] if len(args) >= 2 and args[-2] == "--" else ""
+            # Catch an expired login before missing captions trigger a media download.
+            credentials = yt_credentials(url, verify="--write-subs" in args)
+            result = subprocess.run(["yt-dlp", *credentials, *args], **options)
         elif program == "pdftotext":
             result = subprocess.run(["pdftotext", *args], **options)
         elif program == "pdftoppm":
@@ -52,13 +64,23 @@ def run(program, *args, timeout=600, binary=False):
     return result.stdout if binary else result.stdout.decode("utf-8", errors="replace")
 
 
+def subtitle_languages(url, language):
+    if bilibili_auth.VIDEO.fullmatch(url):
+        if not language:
+            return "zh-Hans,zh,ai-zh,en"
+        if language.lower().split("-")[0] == "zh":
+            return ",".join(dict.fromkeys([language, "zh-Hans", "zh", "ai-zh"]))
+    return language
+
+
 def download(url, folder, language):
     options = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
                "--no-simulate", "--print", "after_move:filepath", "--no-progress",
                "-f", "bv*[height<=720]+ba/b[height<=720]/b/bv", "-o", str(folder / "video.%(ext)s")]
     subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
-    if language:
-        subtitles.extend(["--sub-langs", language])
+    languages = subtitle_languages(url, language)
+    if languages:
+        subtitles.extend(["--sub-langs", languages])
     try:
         output = run(*options, *subtitles, "--", url, timeout=1800)
     except CommandFailed:
@@ -93,8 +115,10 @@ def language_rank(tag, requested):
     tag, requested = normalize(tag), normalize(requested)
     if not requested or tag == requested:
         return 0
-    if tag in ("", "und"):
+    if tag == "ai-zh" and requested.split("-")[0] == "zh":
         return 2
+    if tag in ("", "und"):
+        return 3
     if tag.split("-")[0] == requested.split("-")[0]:
         return 1
     return None

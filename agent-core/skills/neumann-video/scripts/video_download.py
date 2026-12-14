@@ -74,11 +74,12 @@ def parse_progress(line):
 
 
 def transfer(url, folder, kind, progress):
+    credentials = local_media.yt_credentials(url)
     # Format ID keeps different representations from appending to the same .part file.
     fmt = {"audio": "ba", "prefer_audio": "ba/b",
            "visual": "bv[height<=1080]/b[height<=1080]/bv/b",
            "media": "bv*[height<=720]+ba/b[height<=720]/b/bv"}[kind]
-    args = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
+    args = ["yt-dlp", "--ignore-config", *credentials, "--no-playlist", "--playlist-items", "1",
             "--continue", "--part", "--no-simulate", "--abort-on-unavailable-fragments",
             "--retries", "2", "--fragment-retries", "2", "--socket-timeout", "30",
             "--newline", "--progress", "--progress-template", PROGRESS,
@@ -131,7 +132,7 @@ def fetch(folder, source, mode, language, progress):
         # No cookies or signed URLs in the metadata cache.
         args = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
                 "--no-simulate", "--skip-download", "--write-subs", "--write-auto-subs", "--sub-format", "srt/vtt/best",
-                "--sub-langs", language or ("zh-Hans,zh,ai-zh,en" if "bilibili.com/" in source else "en.*,zh.*"),
+                "--sub-langs", local_media.subtitle_languages(source, language) or "en.*,zh.*",
                 "--convert-subs", "srt", "--print", "%(duration)s", "--print", "%(title)j",
                 "-o", str(folder / "video.%(ext)s"), "--", source]
         if mode == "discover":

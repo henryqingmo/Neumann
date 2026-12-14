@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from neumann.cli import main
 from neumann.skills import skills_source
 
 BILI = "https://www.bilibili.com/video/BV1PcyAzLEoD"
@@ -60,6 +61,22 @@ def setup_profile(auth):
     profile = auth.browser_profile(create=True)
     profile.mkdir()
     return profile
+
+
+def test_cli_before_vault_setup_offline_guard_and_no_qr(auth, tmp_path, capfd):
+    assert main(["video", "login", "bilibili", "--status"]) == 1
+    assert "disconnected" in capfd.readouterr().out
+    assert not auth.setting_path().exists()
+    (tmp_path / "neumann.toml").write_text('deployment = "work"')
+    for flag in ([], ["--status"], ["--browser"]):
+        assert main(["video", "login", "bilibili", *flag]) == 1
+        assert "personal deployment" in capfd.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["video", "login", "bilibili", "--diagnose"])
+    (tmp_path / "neumann.toml").write_text('deployment = "personal"')
+    auth.enable()
+    assert main(["video", "logout", "bilibili"]) == 0
+    assert not auth.enabled()
 
 
 @pytest.mark.parametrize("display", ["DISPLAY", "WAYLAND_DISPLAY"])
@@ -127,6 +144,18 @@ def test_status_never_launches_chrome_or_exposes_private_errors(auth, monkeypatc
     assert "private information" not in out + err and auth.enabled()
 
 
+def test_expired_login_stops_before_media_fallback(auth, tmp_path, monkeypatch):
+    import local_media
+    import video_download
+    setup_profile(auth)
+    auth.enable()
+    fake_service(auth, monkeypatch, {"code": -101})
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: pytest.fail("started media command"))
+    with pytest.raises(local_media.MediaError, match="neumann video login bilibili"):
+        video_download.fetch(tmp_path, BILI, "discover", "", lambda *_: None)
+    assert not (tmp_path / "source.json").exists()
+
+
 def test_no_display_or_missing_chrome_gives_actionable_error(auth, monkeypatch, capsys):
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
@@ -171,3 +200,42 @@ def test_never_falls_back_to_an_unrelated_profile_or_old_login(auth, tmp_path):
         auth.yt_dlp_args(BILI)
     for other in ("https://youtu.be/abc", BILI + "?foo", BILI.replace(".com", ".com.evil")):
         assert auth.yt_dlp_args(other) == []
+
+
+def test_only_canonical_links_use_chrome_for_subtitles_formats_and_transfer(auth, tmp_path, monkeypatch):
+    import local_media
+    import video_download
+    profile = setup_profile(auth)
+    auth.enable()
+    calls = fake_service(auth, monkeypatch, {"code": 0, "data": {"isLogin": True}})
+
+    def check(argv):
+        assert argv[argv.index("--cookies-from-browser") + 1] == f"chrome:{profile}"
+        assert "--cookies" not in argv
+        assert argv[-2] == "--"
+
+    def run(argv, **kwargs):
+        check(argv)
+        if "--write-subs" in argv:
+            assert "--skip-download" in argv
+            assert "ai-zh" in argv[argv.index("--sub-langs") + 1].split(",")
+            (tmp_path / "video.ai-zh.srt").write_text("test")
+            return subprocess.CompletedProcess(argv, 0, b'12\n"Title"\n')
+        return subprocess.CompletedProcess(argv, 0, b"{}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(local_media, "ffmpeg", lambda *_: "caption")
+    result = video_download.fetch(tmp_path, BILI, "text", "zh", lambda *_: None)
+    assert result.media is None and result.subtitles[0][1].name == "video.ai-zh.srt"
+    assert str(profile) not in (tmp_path / "source.json").read_text()
+    local_media.run("yt-dlp", "--dump-single-json", "--", BILI)
+
+    def popen(argv, **kwargs):
+        check(argv)
+        assert argv[-1] == BILI + "?p=2" and "--continue" in argv
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(local_media.MediaError, match="missing"):
+        video_download.transfer(BILI + "?p=2", tmp_path, "audio", lambda *_: None)
+    assert len(calls) == 1
