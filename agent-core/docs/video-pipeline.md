@@ -49,6 +49,21 @@ stops waiting. Run the command again to finish connecting after a timeout.
   up to 10 MiB from the first request. Queued retries keep the same limit
   when resuming a partial audio or video file.
 
+## YouTube captions
+
+Neumann lists the available tracks first. It tries original subtitles,
+then automatic captions in the spoken language, then other available
+subtitles. Machine translations come last. By default only English and
+Chinese translations are considered. Setting `video.language` restricts
+selection to that language and its regional variants.
+
+Neumann reuses the listing in memory and requests one track at a time.
+A rate limit, timeout or empty file on one track leaves the others
+available. The first track with usable
+timed text wins. Text and adaptive jobs only need audio for speech
+recognition if no usable track remains. If YouTube asks for sign-in
+verification, the job reports the access problem so you can retry later.
+
 ## Choose what to prepare
 
 ```bash

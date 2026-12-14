@@ -230,9 +230,12 @@ def test_subtitle_first_without_media_or_secrets(vault, lecture, monkeypatch, ca
             return original(program, *args, **kwargs)
         calls.append(args)
         assert "--skip-download" in args
+        if "--dump-single-json" in args:
+            return json.dumps({"duration": 6, "title": "lecture", "description": "See https://example.org/lecture.pdf",
+                               "subtitles": {"en": [{"url": "https://example.org/s?token=secret"}]}})
         folder = Path(args[args.index("-o") + 1]).parent
         shutil.copyfile(lecture.with_suffix(".srt"), folder / "video.en.srt")
-        return '6\n"lecture"\n"See https://example.org/lecture.pdf"\n[]\nnull\n'
+        return ""
 
     monkeypatch.setattr(local_media, "run", fake)
     monkeypatch.setattr(video_download, "transfer", lambda *_: pytest.fail("downloaded media"))
@@ -246,7 +249,8 @@ def test_subtitle_first_without_media_or_secrets(vault, lecture, monkeypatch, ca
             queue.drain(vault, db, worker)
         row = queue.get(db, 1)
         assert row["status"] == "ready", dict(row)
-        assert len(calls) == 1
+        assert len(calls) == 2
+        assert calls[1][calls[1].index("--sub-langs") + 1] == "en"
         assert "secret" not in str(dict(row))
     assert cli(capsys, "evidence", 1)["cue_count"] == 3
 
@@ -404,7 +408,8 @@ def test_adaptive_download_only_fetches_the_missing_track(vault, lecture, monkey
     def fake(program, *args, **kwargs):
         if program != "yt-dlp":
             return original(program, *args, **kwargs)
-        return '6\n"lecture"\n"demo"\n[]\nnull\n'
+        assert "--dump-single-json" in args
+        return json.dumps({"duration": 6, "title": "lecture", "description": "demo"})
 
     def transfer(source, folder, kind, progress):
         requests.append(kind)
@@ -473,9 +478,11 @@ def test_mixed_video_frame_reuse_without_full_transfer(vault, lecture, capsys, m
     def fake(program, *args, **kwargs):
         if program != "yt-dlp":
             return original(program, *args, **kwargs)
+        if "--dump-single-json" in args:
+            return json.dumps({"duration": 6, "title": "lecture", "subtitles": {"en": [{"ext": "srt"}]}})
         folder = Path(args[args.index("-o") + 1]).parent
         shutil.copyfile(lecture.with_suffix(".srt"), folder / "video.en.srt")
-        return '6\n"lecture"\n"demo"\n[]\nnull\n'
+        return ""
 
     def selected(source, formats, times, folder, width, budget):
         calls.append((times, width))

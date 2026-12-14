@@ -115,6 +115,22 @@ def transfer(url, folder, kind, progress):
     return path
 
 
+def usable_subtitles(folder, language, *, timed):
+    usable = []
+    for rank, path in local_media.ranked_sidecars(folder / "video.mp4", language):
+        try:
+            text = local_media.ffmpeg(path, "-map", "0:s:0", "-f", "srt", "-")
+        except local_media.CommandFailed:
+            continue
+        if timed:
+            from neumann.video_evidence import cues
+            if not any(a < b and line.strip() for a, b, line in cues(text)):
+                continue
+        if text.strip():
+            usable.append((rank, path))
+    return usable
+
+
 def fetch(folder, source, mode, language, progress):
     """Resume transfer in place. A verified completed file survives downstream failures."""
     if folder.resolve() != folder or any(p.is_symlink() for p in folder.rglob("*")):
@@ -127,8 +143,16 @@ def fetch(folder, source, mode, language, progress):
     save(identity, key)
     progress("subtitles")
     info = folder / "source.json"
-    if info.exists():
+    youtube = local_media.is_youtube(source)
+    usable = usable_subtitles(folder, language, timed=youtube or mode == "discover") if info.exists() else []
+    # A previous failed batch may have left metadata but no usable captions. Allow a retry.
+    if info.exists() and (not youtube or usable or (folder / "complete.json").exists()):
         meta = json.loads(info.read_text())
+    elif youtube:
+        import youtube_captions
+        meta, usable = youtube_captions.fetch(source, folder, language, discover=mode == "discover")
+        if meta["duration"]:
+            save(info, meta)
     else:
         # No cookies or signed URLs in the metadata cache.
         args = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
@@ -152,19 +176,7 @@ def fetch(folder, source, mode, language, progress):
                 save(info, meta)
         except (local_media.CommandFailed, ValueError, IndexError):
             pass  # Captions may fail independently of audio.
-    subtitles = local_media.ranked_sidecars(folder / "video.mp4", language)
-    usable = []
-    for rank, path in subtitles:
-        try:
-            text = local_media.ffmpeg(path, "-map", "0:s:0", "-f", "srt", "-")
-        except local_media.CommandFailed:
-            continue
-        if text.strip():
-            if mode == "discover":
-                from neumann.video_evidence import cues
-                if not any(a < b and line.strip() for a, b, line in cues(text)):
-                    continue
-            usable.append((rank, path))
+        usable = usable_subtitles(folder, language, timed=mode == "discover")
     result = Transfer(None, usable, meta["duration"], meta["title"], meta)
     if mode == "discover":
         return result

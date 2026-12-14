@@ -146,6 +146,55 @@ def test_bilibili_download_and_resume_only_use_bounded_ranges(vault, monkeypatch
                 path.rename(path.with_name(path.name + ".part")).write_bytes(media[:1024])
 
 
+@pytest.mark.skipif(not shutil.which("yt-dlp"), reason="needs yt-dlp")
+def test_youtube_pipes_one_track_per_request_without_reloading_page(vault, clip, monkeypatch):
+    import video_download
+
+    requests = []
+    srt = clip.with_suffix(".srt").read_bytes()
+
+    class Serve(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.headers.get("User-Agent") != "NeumannTest":
+                self.send_error(400)
+                return
+            if self.path != "/automatic":
+                self.send_error(429)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-subrip")
+            self.send_header("Content-Length", str(len(srt)))
+            self.end_headers()
+            self.wfile.write(srt)
+
+    run = subprocess.run
+    listings = []
+
+    def offline(argv, **kwargs):
+        if argv[0] == "yt-dlp":
+            if "--dump-single-json" in argv:
+                listings.append(argv[-1])
+                tracks = {"id": "demo", "title": "lecture", "duration": 4, "webpage_url": URL,
+                          "http_headers": {"User-Agent": "NeumannTest"},
+                          "subtitles": {"zh-Hans": [{"url": base + "/manual", "ext": "srt"}]},
+                          "automatic_captions": {"zh-Hans": [{"url": base + "/automatic", "ext": "srt"}]}}
+                return subprocess.CompletedProcess(argv, 0, json.dumps(tracks).encode())
+            assert "--load-info-json" in argv and "--skip-download" in argv
+            assert URL not in argv and "webpage_url" not in json.loads(kwargs["input"])
+            assert base not in str(argv)
+            argv = [*argv, "--proxy", ""]
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", offline)
+    with server(Serve) as base:
+        folder = video_download.private(vault, "downloads", 3)
+        result = video_download.fetch(folder, URL, "text", "", lambda *_: None)
+    assert listings == [URL] and requests == ["/manual", "/automatic"]
+    assert result.media is None and result.subtitles[0][1].read_bytes() == srt
+    assert base not in (folder / "source.json").read_text()
+
+
 def test_download_durable_and_caption_shortcut(vault, clip, monkeypatch):
     from neumann.video import Evidence
     from neumann.vault import load_config
@@ -155,6 +204,8 @@ def test_download_durable_and_caption_shortcut(vault, clip, monkeypatch):
     current = []
     def fake_run(program, *args, **kw):
         assert program == "yt-dlp"
+        if "--dump-single-json" in args:
+            return json.dumps({"duration": 4, "title": "slides", "subtitles": {"en": [{"ext": "srt"}]}})
         path = Path(args[args.index("-o") + 1]).parent
         shutil.copyfile(clip.with_suffix(".srt"), path / "video.en.srt")
         return '4\n"slides"\n'
