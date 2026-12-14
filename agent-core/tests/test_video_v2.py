@@ -154,6 +154,105 @@ def test_media_coverage_and_grid(vault, clip):
         assert jpeg.startswith(b"\xff\xd8")
 
 
+def command(capsys, *args):
+    capsys.readouterr()
+    assert main(["video", *args, "--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def wait(capsys, job):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        row = command(capsys, "show", str(job))["jobs"][0]
+        if row["status"] in ("completed", "failed", "ready"):
+            return row
+        time.sleep(.08)
+    pytest.fail(f"job did not finish {row}")
+
+
+def configure(vault, base, budget=32000):
+    settings = vault.parent / "neumann/config.toml"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(f'''[video_runner]
+deployment="personal"
+vault="{vault}"
+model="fake"
+endpoint="{base}/v1/chat/completions"
+context_tokens={budget}
+''')
+
+
+ANSWER = {"title": "Queue tutorial", "conclusion": "Use FIFO.", "reasoning": "Arrival order.",
+          "qualification": "", "moments": [
+              {"topic": "FIFO", "start": 0, "end": 1, "claim": "First in.", "visual": ""},
+              {"topic": "FIFO", "start": 2, "end": 3, "claim": "First out.", "visual": "Blue slide."}],
+          "concepts": ["FIFO"], "prerequisites": ["Queue"], "questions": ["Which leaves first?"]}
+
+
+def handler(calls, answer=ANSWER):
+    class Runner(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message":{"content":json.dumps(answer)}}]}).encode())
+    return Runner
+
+
+def test_cli_complete_one_context_notes(vault, clip, capsys):
+    calls = []
+    with server(handler(calls)) as base:
+        configure(vault, base)
+        command(capsys, "add", str(clip), "--notes")
+        row = wait(capsys, 1)
+        assert row["status"] == "completed", row
+        assert len(calls) == 1
+        text, grid = calls[0]["messages"][0]["content"]
+        assert "队列 start" in text["text"] and "FIFO ending" in text["text"]
+        assert grid["image_url"]["url"].startswith("data:image/jpeg;base64,")
+        note = command(capsys, "notes", "1")
+        rendered = Path(note["path"]).read_text()
+        assert "00:02" in rendered and "Queue tutorial" in rendered and "images/001.jpg" in rendered
+        assert (Path(note["path"]).parent / "images/001.jpg").is_file()
+        event = command(capsys, "events")["events"][-1]
+        assert event["status"] == "completed"
+        assert command(capsys, "events", "--after", str(event["seq"])) == {"events": []}
+        assert [c["start"] for c in command(capsys, "chapters", "1")] == [0, 2]
+
+
+def test_budget_never_truncates_and_ready_without_runner(vault, clip, capsys):
+    command(capsys, "add", str(clip), "--notes", "--mode", "text")
+    row = wait(capsys, 1)
+    assert row["status"] == "ready" and "runner" in row["message"]
+    assert not (vault/"notes").exists()
+    calls = []
+    answer = json.loads(json.dumps(ANSWER))
+    answer["moments"][1]["visual"] = ""
+    with server(handler(calls, answer)) as base:
+        configure(vault, base, 100)
+        command(capsys, "analyze", "1")
+        bad = wait(capsys, 1)
+        assert bad["status"] == "failed" and "context budget" in bad["error"]
+        assert not calls
+        configure(vault, base)
+        command(capsys, "retry", "1")
+        done = wait(capsys, 1)
+        assert done["status"] == "completed", done
+        assert done["directory"] == row["directory"] and len(calls) == 1
+        content = calls[0]["messages"][0]["content"]
+        assert isinstance(content, str) and "start" in content and "ending" in content
+
+
+def test_work_offline_and_runner_scope(vault, clip, capsys):
+    import video_notes
+    configure(vault, "http://example.org:9999")
+    with pytest.raises(video_notes.NoteError):
+        video_notes.runner(vault)
+    (vault/"neumann.toml").write_text('deployment="work"\n')
+    assert main(["video", "add", str(clip), "--notes"]) == 1
+    assert not (vault/"notes").exists()
+
+
 def test_queue_recovers_transfer_but_discards_attempt_scratch(vault, monkeypatch):
     import video_queue as q
     from video_download import private
@@ -171,6 +270,60 @@ def test_queue_recovers_transfer_but_discards_attempt_scratch(vault, monkeypatch
         assert q.get(db, 1)["status"] == "queued" and partial.read_bytes() == b"partial"
         q.command(vault, db, SimpleNamespace(action="remove",id=1))
         assert not folder.exists()
+
+
+def test_checkpoint_replays_publication_without_second_inference(vault, clip, monkeypatch):
+    import video_notes as notes
+    import video_queue as q
+    configure(vault, "http://127.0.0.1:11434")
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    calls = []
+    def infer(config, payload):
+        calls.append(payload)
+        return json.loads(json.dumps(ANSWER))
+    monkeypatch.setattr(notes, "infer", infer)
+    real_render = notes.render
+    def failure(*_):
+        raise OSError("disk error")
+    monkeypatch.setattr(notes, "render", failure)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[str(clip)], public=False, file=None, refresh=False, notes=True)
+        q.command(vault, db, args)
+        q.drain(vault, db, "local")
+        q.drain(vault, db, "notes")
+        first = q.get(db, 1)
+        assert first["status"] == "failed" and first["stage"] == "generating_notes"
+        assert not list((vault/"notes").rglob("note.md"))
+        monkeypatch.setattr(notes, "render", real_render)
+        def lost_original(*args, **kwargs):
+            raise notes.local_media.MediaError("cannot seek")
+        monkeypatch.setattr(notes.local_media, "ffmpeg", lost_original)
+        q.command(vault, db, SimpleNamespace(action="retry", id=1))
+        q.drain(vault, db, "notes")
+        final = q.get(db, 1)
+        assert final["status"] == "completed" and len(calls) == 1
+        assert (Path(final["note_directory"]) / "images/001.jpg").read_bytes() == (
+            Path(final["directory"]) / "frames/001.jpg").read_bytes()
+        assert not (vault/".git/neumann/checkpoints/1").exists()
+
+
+def test_old_queue_is_migrated_without_losing_priority(vault, monkeypatch):
+    import sqlite3
+    import video_queue as q
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    with closing(sqlite3.connect(q.storage(vault) / "queue.sqlite3")) as old, old:
+        old.executescript(q.SCHEMA)
+        old.execute("""INSERT INTO jobs(source,deployment,requested,worker,priority,refresh)
+                       VALUES(?,'personal','local','local',9,0)""", (URL,))
+    with closing(q.connect(vault)) as db:
+        old_job = q.get(db, 1)
+        assert old_job["priority"] == 9 and old_job["notes"] == 0
+        args = SimpleNamespace(action="add", sources=[URL], file=None, public=False, refresh=False)
+        assert q.command(vault, db, args)["jobs"][0]["id"] == 1
+        args.notes = True
+        assert q.command(vault, db, args)["jobs"][0]["id"] == 2
+        args.mode = "text"
+        assert q.command(vault, db, args)["jobs"][0]["id"] == 3
 
 
 def test_transcript_retained_across_frame_failure(vault, clip, monkeypatch):
@@ -211,7 +364,7 @@ def test_parallel_download_slots_handoff_each_job_once(vault, monkeypatch):
     monkeypatch.setattr(q, "start_pending", lambda *_: None)
     monkeypatch.setattr(video_download, "fetch", fetch)
     with closing(q.connect(vault)) as db:
-        args = SimpleNamespace(action="add", sources=[URL, BILI, BILI], file=None, mode="multimodal",
+        args = SimpleNamespace(action="add", sources=[URL, BILI, BILI], file=None, notes=True,
                                refresh=False, public=False)
         assert len(q.command(vault, db, args)["jobs"]) == 2
         with ThreadPoolExecutor(max_workers=2) as pool:

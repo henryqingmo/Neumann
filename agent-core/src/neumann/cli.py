@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
@@ -76,14 +77,22 @@ def _video_commands(sub, vault):
     mode.add_argument("--local", action="store_true", help="local extraction only (default)")
     mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
     p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
+    p.add_argument("--notes", action="store_true", help="generate one personal note with a single context")
     p.add_argument("--mode", choices=("text", "multimodal", "gemini"), help="gemini also requires --public")
     p = commands.add_parser("events", parents=[common], help="completion and failure notifications")
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--follow", action="store_true", help="stream new notifications until interrupted")
+    for name, help_text in (
+        ("notes", "read a completed video note"),
+        ("chapters", "show the timeline of a completed note"),
+    ):
+        p = commands.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("id", type=int)
     commands.add_parser("list", parents=[common], help="show queue order, processing stages and results")
     commands.add_parser("pause", parents=[common], help="finish active attempts and stop taking new jobs")
     commands.add_parser("resume", parents=[common], help="unpause and restart any interrupted work")
     for name, help_text in (
+        ("analyze", "generate notes for prepared personal evidence"),
         ("show", "show a job and its snapshot directory"),
         ("retry", "queue a failed job again"),
         ("prioritize", "move a waiting job to the front"),
@@ -390,6 +399,27 @@ def _status(args, root: Path, today: date, confirm) -> int:
 
 
 def _video(args, root: Path, today: date, confirm) -> int:
+    if args.action in ("notes", "chapters"):
+        from neumann.video_library import job_note
+        try:
+            if args.action == "chapters":
+                _, data, evidence = job_note(root, args.id)
+                result = [{"topic": m["topic"], "start": m["start"], "end": m["end"],
+                           "url": evidence.link(m["start"])} for m in data["moments"]]
+                if not args.json:
+                    for chapter in result:
+                        print(f"{chapter['start']}s–{chapter['end']}s  {chapter['topic']}  {chapter['url'] or ''}")
+                    return 0
+            elif args.action == "notes":
+                folder, data, _ = job_note(root, args.id)
+                if not args.json:
+                    print((folder / "note.md").read_text(encoding="utf-8"))
+                    return 0
+                result = {"path": str(folder / "note.md"), "analysis": data}
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+            raise WorkflowError(f"cannot read video library: {exc}") from exc
     if args.action != "import":
         # Keep media and provider execution in the portable video skill.
         name = "video_queue.py"

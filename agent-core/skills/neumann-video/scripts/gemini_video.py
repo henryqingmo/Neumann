@@ -32,6 +32,7 @@ Never invent a verdict, quote or consensus. Attribute opinions as opinions.
 “一方认为涨价能增加收入，因为每单赚得更多。另一方指出，顾客可能流失，
 只有新增收入超过流失订单的损失，涨价才划算。”
 结论直接写出具体判断。删掉“视频中”“双方讨论了”“双方存在分歧”等空话。
+For each moment give a short chapter title in topic. Use the same name in concepts.
 List concepts, prerequisites and practice questions answerable from the notes.
 If you cannot access the video or ground the notes, return an empty moments array."""
 
@@ -43,6 +44,7 @@ MOMENT = {
     "end": TIME,
     "claim": {"type": "string", "description": "The specific assertion and its supporting reason or example."},
     "visual": TEXT,
+    "topic": TEXT,
 }
 FIELDS = {
     "moments": {
@@ -67,11 +69,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 def seconds(value):
     """Keep elapsed seconds in snapshots. Gemini can misread 12:34 as 1234 seconds."""
-    if type(value) is int:
+    if type(value) in (int, float) and 0 <= value < 1e9:
         return value
     if isinstance(value, str) and re.fullmatch(r"[0-9]+:[0-5][0-9]", value):
         minutes, remainder = value.split(":")
-        return int(minutes) * 60 + int(remainder)
+        return seconds(int(minutes) * 60 + int(remainder))
     raise ValueError("invalid video clock")
 
 
@@ -97,6 +99,8 @@ def validate(notes):
         if not 0 <= start <= end:
             raise ValueError("invalid timestamps")
         moment["start"], moment["end"] = start, end
+        if "topic" in moment and not meaningful(moment["topic"]):
+            raise ValueError("invalid topic")
         if not isinstance(moment.get("visual"), str):
             raise ValueError("missing visual description")
     return {"summary": " ".join(filter(None, parts)), "moments": notes["moments"],

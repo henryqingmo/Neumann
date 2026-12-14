@@ -45,7 +45,7 @@ COLUMNS = {
     "progress": "TEXT", "message": "TEXT",
 }
 ORDER = "priority DESC, id"
-WORKERS = {"local": 1, "gemini": 1, "fetch": 2}
+WORKERS = {"local": 1, "gemini": 1, "fetch": 2, "notes": 2}
 
 
 def slots(root, worker):
@@ -93,13 +93,15 @@ def inputs(args, deployment, strategy):
                 items.append((value, path.parent))
     if not items:
         raise ValueError("provide at least one video or a nonempty --file watchlist")
-    notes = False
+    notes = bool(getattr(args, "notes", False))
     mode = getattr(args, "mode", None)
+    if deployment == "work" and notes:
+        raise ValueError("work vaults only prepare temporary local evidence")
     if mode == "gemini" and (not args.public or strategy == "local"):
         raise ValueError("gemini requires --public and an enabled personal YouTube configuration")
     if args.public and mode in ("text", "multimodal"):
         raise ValueError("--public cannot be combined with a local mode")
-    mode = "multimodal" if mode == "gemini" else mode or "default"
+    mode = "multimodal" if mode == "gemini" or (not mode and notes) else mode or "default"
     batch = []
     for value, base in items:
         key, source = video.normalize(value, base=base)
@@ -167,6 +169,11 @@ def change(root, db, args):
         if job["status"] != "queued":
             raise ValueError("only a queued video can be prioritized")
         db.execute("UPDATE jobs SET priority=(SELECT MAX(priority)+1 FROM jobs) WHERE id=?", (args.id,))
+    if args.action == "analyze":
+        if job["deployment"] != "personal" or job["status"] != "ready":
+            raise ValueError("analyze requires ready personal evidence")
+        db.execute("""UPDATE jobs SET notes=1, worker='notes', status='queued', message=NULL,
+                      stage=NULL, finished_at=NULL WHERE id=?""", (args.id,))
     if args.action == "retry":
         if job["status"] != "failed":
             raise ValueError("only a failed video can be retried")
@@ -188,7 +195,7 @@ def acquire(lock):
 
 
 def worker_lock(root, worker):
-    if not re.fullmatch(r"(?:local|gemini|fetch)(?:-[1-7])?", worker):
+    if not re.fullmatch(r"(?:local|gemini|fetch|notes)(?:-[1-7])?", worker):
         raise ValueError("invalid video worker")
     return sqlite3.connect(storage(root) / f"{worker}.lock", timeout=0)
 
@@ -264,11 +271,23 @@ def run_job(root, db, job):
     def process(run):
         if video.settings_for(root)[0] != job["deployment"]:
             raise ValueError("deployment changed")
-        result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
-                               refresh=job["refresh"], queued=run)
-        video_download.discard(root, job["id"])
-        record_snapshot(db, job, result)
-        finish(db, job["id"], "ready")
+        if job["worker"] == "notes":
+            import video_notes
+            note = video_notes.generate(root, job, run)
+            video_download.discard(root, job["id"])
+            if note:
+                finish(db, job["id"], "completed", directory=str(note))
+            else:
+                finish(db, job["id"], "ready", "configure a local video runner, then run video analyze")
+        else:
+            result = video.prepare(root, job["source"], public=job["worker"] == "gemini",
+                                   refresh=job["refresh"], queued=run)
+            if job["notes"]:
+                handoff(root, db, job, "notes", result=result)
+                return
+            video_download.discard(root, job["id"])
+            record_snapshot(db, job, result)
+            finish(db, job["id"], "ready")
 
     try:
         with TemporaryDirectory(dir=storage(root), prefix=f"job-{job['id']}-") as workspace:
@@ -352,7 +371,7 @@ def command(root, db, args):
                 item["progress"] = json.loads(item["progress"])
         if action == "remove":
             result["removed"] = args.id
-    if action in ("add", "resume", "retry", "prioritize"):
+    if action in ("add", "resume", "retry", "prioritize", "analyze"):
         start_pending(root, db)
     return result
 
