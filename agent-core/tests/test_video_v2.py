@@ -199,7 +199,7 @@ def handler(calls, answer=ANSWER):
     return Runner
 
 
-def test_cli_complete_one_context_notes(vault, clip, capsys):
+def test_cli_complete_one_context_notes_search_and_import(vault, clip, capsys):
     calls = []
     with server(handler(calls)) as base:
         configure(vault, base)
@@ -218,6 +218,28 @@ def test_cli_complete_one_context_notes(vault, clip, capsys):
         assert event["status"] == "completed"
         assert command(capsys, "events", "--after", str(event["seq"])) == {"events": []}
         assert [c["start"] for c in command(capsys, "chapters", "1")] == [0, 2]
+        assert command(capsys, "search", "队列")[0]["kind"] == "transcript"
+        assert command(capsys, "search", "ending", "--job", "1")[0]["seconds"] == 2
+        preview = command(capsys, "ingest", "1")
+        assert "fifo.md" in preview["drafts"]
+        assert not list((vault/"drafts").glob("*.md"))
+        report = command(capsys, "ingest", "1", "--write")
+        assert report["written"]
+        assert "Which leaves first?" in (vault/"drafts/fifo.md").read_text()
+        assert not (vault/"wiki/fifo.md").exists() and not (vault/"learner/reviews.jsonl").exists()
+        assert main(["video", "ingest", "1", "--write"]) == 1
+        command(capsys, "add", "--notes", str(clip))
+        assert wait(capsys, 2)["note_directory"] == row["note_directory"]
+        assert len(calls) == 1
+    command(capsys, "remove", "1")
+    assert Path(note["path"]).is_file()
+    assert command(capsys, "search", "ending")
+    transcript = Path(row["directory"]) / "transcript.txt"
+    content = transcript.read_text()
+    transcript.write_text("changed")
+    assert command(capsys, "search", "ending") == []
+    transcript.write_text(content)
+    assert command(capsys, "search", "ending")
 
 
 def test_budget_never_truncates_and_ready_without_runner(vault, clip, capsys):
@@ -250,6 +272,7 @@ def test_work_offline_and_runner_scope(vault, clip, capsys):
         video_notes.runner(vault)
     (vault/"neumann.toml").write_text('deployment="work"\n')
     assert main(["video", "add", str(clip), "--notes"]) == 1
+    assert main(["video", "search", "FIFO"]) == 1
     assert not (vault/"notes").exists()
 
 
@@ -305,6 +328,38 @@ def test_checkpoint_replays_publication_without_second_inference(vault, clip, mo
         assert (Path(final["note_directory"]) / "images/001.jpg").read_bytes() == (
             Path(final["directory"]) / "frames/001.jpg").read_bytes()
         assert not (vault/".git/neumann/checkpoints/1").exists()
+
+
+def test_gemini_single_pass_and_qa_with_citations(vault, capsys, monkeypatch):
+    import video_queue as q
+    import video_notes
+    import gemini_video
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    monkeypatch.setattr(q.video, "gemini_key", lambda: "only-for-test")
+    calls = []
+    def fake_gemini(url, key):
+        calls.append(url)
+        return gemini_video.validate(json.loads(json.dumps(ANSWER)))
+    monkeypatch.setattr(gemini_video, "analyze", fake_gemini)
+    monkeypatch.setattr(video_notes, "infer", lambda *_: pytest.fail("unexpected second pass"))
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[URL], public=True, file=None, refresh=False,
+                               mode="gemini", notes=True)
+        q.command(vault, db, args)
+        q.drain(vault, db, "gemini")
+        q.drain(vault, db, "notes")
+        assert q.get(db, 1)["status"] == "completed" and calls == [URL]
+    note = command(capsys, "notes", "1")
+    assert URL + "&t=2s" in Path(note["path"]).read_text()
+    assert command(capsys, "chapters", "1")[1]["url"] == URL + "&t=2s"
+    hits = command(capsys, "ask", "FIFO", "--job", "1")
+    assert hits["answer"] is None and hits["evidence"]
+    with server(handler(calls, {"answer": "Arrival order", "sources": [1]})) as base:
+        configure(vault, base)
+        answer = command(capsys, "ask", "FIFO", "--job", "1")
+        assert answer["answer"] == "Arrival order" and answer["sources"] == [1]
+        assert answer["evidence"][0]["url"].startswith(URL)
+    assert not (vault/"learner/reviews.jsonl").exists()
 
 
 def test_old_queue_is_migrated_without_losing_priority(vault, monkeypatch):

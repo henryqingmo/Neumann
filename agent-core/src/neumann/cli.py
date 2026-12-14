@@ -85,9 +85,17 @@ def _video_commands(sub, vault):
     for name, help_text in (
         ("notes", "read a completed video note"),
         ("chapters", "show the timeline of a completed note"),
+        ("ingest", "preview or write drafts from a completed note"),
     ):
         p = commands.add_parser(name, parents=[common], help=help_text)
         p.add_argument("id", type=int)
+        if name == "ingest":
+            p.add_argument("--write", action="store_true", help="write reviewed drafts, never promote")
+    for name in ("search", "ask"):
+        p = commands.add_parser(name, parents=[common], help="find timestamped evidence for a question")
+        p.add_argument("query")
+        p.add_argument("--job", type=int)
+        p.add_argument("--limit", type=_limit, default=8)
     commands.add_parser("list", parents=[common], help="show queue order, processing stages and results")
     commands.add_parser("pause", parents=[common], help="finish active attempts and stop taking new jobs")
     commands.add_parser("resume", parents=[common], help="unpause and restart any interrupted work")
@@ -399,10 +407,12 @@ def _status(args, root: Path, today: date, confirm) -> int:
 
 
 def _video(args, root: Path, today: date, confirm) -> int:
-    if args.action in ("notes", "chapters"):
-        from neumann.video_library import job_note
+    if args.action in ("notes", "chapters", "search", "ingest"):
+        from neumann.video_library import job_note, search_notes, suggest
         try:
-            if args.action == "chapters":
+            if args.action == "ingest":
+                result = suggest(root, args.id, today, args.write)
+            elif args.action == "chapters":
                 _, data, evidence = job_note(root, args.id)
                 result = [{"topic": m["topic"], "start": m["start"], "end": m["end"],
                            "url": evidence.link(m["start"])} for m in data["moments"]]
@@ -416,13 +426,22 @@ def _video(args, root: Path, today: date, confirm) -> int:
                     print((folder / "note.md").read_text(encoding="utf-8"))
                     return 0
                 result = {"path": str(folder / "note.md"), "analysis": data}
+            else:
+                result = search_notes(root, args.query, args.limit, args.job)
+                if not args.json:
+                    if not result:
+                        print("No matching video evidence.")
+                    for item in result:
+                        print(f"{item['title']}  {item['kind']}  {item['seconds']}s  {item['url'] or item['note']}")
+                        print(f"  {item['text']}")
+                    return 0
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
             raise WorkflowError(f"cannot read video library: {exc}") from exc
     if args.action != "import":
         # Keep media and provider execution in the portable video skill.
-        name = "video_queue.py"
+        name = "video_notes.py" if args.action == "ask" else "video_queue.py"
         script = skills_source() / "neumann-video" / "scripts" / name
         try:
             if args.action == "events" and args.follow:
