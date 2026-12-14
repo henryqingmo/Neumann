@@ -317,10 +317,16 @@ def test_quota_to_download_to_agent_material(video, tmp_path, monkeypatch):
     def run(name, *args, **kwargs):
         commands.append(name)
         if name == "yt-dlp":
-            assert args[-1] == URL and "--write-subs" in args
+            if "--dump-single-json" in args:
+                assert args[-1] == URL
+                return json.dumps({"subtitles": {"zh": [{"ext": "vtt"}]}})
             path = Path(args[args.index("-o") + 1].replace("%(ext)s", "mp4"))
+            if "--skip-download" in args:
+                assert "--write-subs" in args and args[args.index("--sub-langs") + 1] == "zh"
+                path.with_suffix(".zh.vtt").write_text("WEBVTT")
+                return ""
+            assert args[-1] == URL and "--write-subs" not in args and "--write-auto-subs" not in args
             path.write_bytes(b"temporary video")
-            path.with_suffix(".zh.vtt").write_text("WEBVTT")
             return str(path)
         if name == "ffprobe":
             return json.dumps({"format": {"duration": "10"}, "streams": [{"codec_type": "video"},
@@ -334,7 +340,7 @@ def test_quota_to_download_to_agent_material(video, tmp_path, monkeypatch):
 
     monkeypatch.setattr(video.local_media, "run", run)
     bundle = Path(video.prepare(tmp_path, URL, public=True)["directory"])
-    assert len(requests) == commands.count("yt-dlp") == 1
+    assert len(requests) == 1 and commands.count("yt-dlp") == 3
     assert json.loads((bundle / "timeline.json").read_text())["caption_source"] == "sidecar"
     assert "你好" in (bundle / "transcript.txt").read_text()
     assert (bundle / "frames/000.jpg").is_file()
@@ -369,8 +375,10 @@ def test_work_never_bootstraps_whisper(video, tmp_path, monkeypatch):
 def test_retry_download_without_rate_limited_captions(video, tmp_path, monkeypatch, source):
     calls = []
 
-    def run(*args, timeout):
+    def run(*args, timeout, **kwargs):
         calls.append(args)
+        if "--dump-single-json" in args:
+            return json.dumps({"subtitles": {"zh": [{"ext": "srt"}]}})
         if "--write-subs" in args:
             raise video.local_media.CommandFailed("yt-dlp failed")
         downloaded = tmp_path / "video.mp4"
@@ -379,9 +387,14 @@ def test_retry_download_without_rate_limited_captions(video, tmp_path, monkeypat
 
     monkeypatch.setattr(video.local_media, "run", run)
     assert video.local_media.download(source, tmp_path, "zh").name == "video.mp4"
-    assert len(calls) == 2 and "--write-auto-subs" not in calls[1]
+    assert len(calls) == (3 if source == URL else 2)
+    assert "--write-auto-subs" not in calls[-1] and "--write-subs" not in calls[-1]
     for args in calls:
-        assert "--no-playlist" in args and args[-2:] == ("--", source)
+        assert "--no-playlist" in args
+        if "--load-info-json" in args:
+            assert source == URL and args[-2:] == ("--load-info-json", "-")
+        else:
+            assert args[-2:] == ("--", source)
         if source == URL:
             assert "--http-chunk-size" not in args
         else:

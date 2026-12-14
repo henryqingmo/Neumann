@@ -21,6 +21,10 @@ class CommandFailed(MediaError):
     """The tool started but returned a nonzero status."""
 
 
+class CommandTimeout(MediaError):
+    """The tool did not finish within its time limit."""
+
+
 def yt_credentials(url, *, verify=False):
     try:
         return bilibili_auth.yt_dlp_args(url, verify=verify)
@@ -32,12 +36,16 @@ def is_bilibili(url):
     return bilibili_auth.VIDEO.fullmatch(url) is not None
 
 
+def is_youtube(url):
+    return re.fullmatch(r"https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}", url) is not None
+
+
 def yt_transfer_args(url):
     # Older yt-dlp executables on PATH can send an unbounded request even on resume.
     return ["--http-chunk-size", "10M"] if is_bilibili(url) else []
 
 
-def run(program, *args, timeout=600, binary=False):
+def run(program, *args, timeout=600, binary=False, subtitle_info=None):
     # Media names and URLs are arguments only. Keep the program list closed,
     # use no shell, and never pass the video skill's key to subprocesses.
     env = {k: v for k, v in os.environ.items() if k != "NEUMANN_GEMINI_FREE_KEY"}
@@ -50,6 +58,10 @@ def run(program, *args, timeout=600, binary=False):
             result = subprocess.run(["ffprobe", *args], **options)
         elif program == "yt-dlp":
             url = args[-1] if len(args) >= 2 and args[-2] == "--" else ""
+            if subtitle_info is not None:
+                # Pass a single track by pipe. Signed URLs must stay out of argv and files.
+                del options["stdin"]
+                options["input"] = json.dumps(subtitle_info).encode()
             # Catch an expired login before missing captions trigger a media download.
             credentials = yt_credentials(url, verify="--write-subs" in args)
             result = subprocess.run(["yt-dlp", *credentials, *args], **options)
@@ -66,9 +78,13 @@ def run(program, *args, timeout=600, binary=False):
     except FileNotFoundError:
         raise MediaError(f"{program} is missing. Install it and retry.") from None
     except subprocess.TimeoutExpired:
-        raise MediaError(f"{program} timed out after {timeout}s") from None
+        raise CommandTimeout(f"{program} timed out after {timeout}s") from None
     except subprocess.CalledProcessError as error:
         # Tool output may contain signed media URLs.
+        if (program == "yt-dlp" and is_youtube(url)
+                and b"sign in to confirm" in (error.stderr or b"").lower()):
+            raise MediaError("YouTube requires sign-in verification. Retry later or provide a local video "
+                             "with an SRT/VTT sidecar.") from None
         raise CommandFailed(f"{program} failed (exit {error.returncode})") from None
     return result.stdout if binary else result.stdout.decode("utf-8", errors="replace")
 
@@ -86,18 +102,24 @@ def download(url, folder, language):
     options = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
                *yt_transfer_args(url), "--no-simulate", "--print", "after_move:filepath", "--no-progress",
                "-f", "bv*[height<=720]+ba/b[height<=720]/b/bv", "-o", str(folder / "video.%(ext)s")]
-    subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
-    languages = subtitle_languages(url, language)
-    if languages:
-        subtitles.extend(["--sub-langs", languages])
-    try:
-        output = run(*options, *subtitles, "--", url, timeout=1800)
-    except CommandFailed:
+    attempts = [[]]
+    if is_youtube(url):
+        import youtube_captions
+        youtube_captions.fetch(url, folder, language)
+    else:
         # Some sites rate-limit caption requests separately from the video.
+        subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
+        languages = subtitle_languages(url, language)
+        if languages:
+            subtitles.extend(["--sub-langs", languages])
+        attempts.insert(0, subtitles)
+    for flags in attempts:
         try:
-            output = run(*options, "--", url, timeout=1800)
+            output = run(*options, *flags, "--", url, timeout=1800)
+            break
         except CommandFailed as error:
-            raise MediaError(f"{error}. Check video access and yt-dlp version or provide a local video.") from None
+            if not flags:
+                raise MediaError(f"{error}. Check video access and yt-dlp version or provide a local video.") from None
     media = Path(output.strip())
     if media.parent != folder or not media.is_file() or media.is_symlink():
         raise MediaError("yt-dlp did not return a single video")
