@@ -91,3 +91,17 @@ def test_real_part_resume_or_restart(vault, clip, resumable):
         assert transfer().read_bytes() == media
         assert "bytes=1024-" in ranges
         assert progress and progress[-1]["percent"] == 100
+
+
+def test_media_coverage_and_grid(vault, clip):
+    import visuals
+    import local_media
+    times = [t for t, score in visuals.sample(clip, 4, 10, 1)]
+    assert len(times) == 2 and times[0] < 2 <= times[1]
+    out = vault/"sample"
+    out.mkdir()
+    data = local_media.extract(clip, out, language="", limit=5, offline=True,
+                               options={"mode":"multimodal", "interval":1})
+    for size in (1, 2, 3, 4):
+        jpeg = visuals.grid(out, (data["frames"] * 2)[:size])
+        assert jpeg.startswith(b"\xff\xd8")
