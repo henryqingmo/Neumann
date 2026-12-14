@@ -70,12 +70,16 @@ def _video_commands(sub, vault):
 
     common.add_argument("--json", action="store_true", help="machine-readable queue status")
     p = commands.add_parser("add", parents=[common], help="queue videos and start background processing")
-    p.add_argument("sources", nargs="*", help="local files or YouTube links")
-    p.add_argument("--file", help="watchlist with one file or YouTube link per line")
+    p.add_argument("sources", nargs="*", help="local files, YouTube or Bilibili links")
+    p.add_argument("--file", help="watchlist with one file, YouTube or Bilibili link per line")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--local", action="store_true", help="local extraction only (default)")
     mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
     p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
+    p.add_argument("--mode", choices=("text", "multimodal", "gemini"), help="gemini also requires --public")
+    p = commands.add_parser("events", parents=[common], help="completion and failure notifications")
+    p.add_argument("--after", type=int, default=0)
+    p.add_argument("--follow", action="store_true", help="stream new notifications until interrupted")
     commands.add_parser("list", parents=[common], help="show queue order, processing stages and results")
     commands.add_parser("pause", parents=[common], help="finish active attempts and stop taking new jobs")
     commands.add_parser("resume", parents=[common], help="unpause and restart any interrupted work")
@@ -388,10 +392,16 @@ def _status(args, root: Path, today: date, confirm) -> int:
 def _video(args, root: Path, today: date, confirm) -> int:
     if args.action != "import":
         # Keep media and provider execution in the portable video skill.
-        script = skills_source() / "neumann-video/scripts/video_queue.py"
+        name = "video_queue.py"
+        script = skills_source() / "neumann-video" / "scripts" / name
         try:
+            if args.action == "events" and args.follow:
+                return subprocess.run([sys.executable, str(script), str(root)],
+                                      input=json.dumps(vars(args)), encoding="utf-8").returncode
             result = subprocess.run([sys.executable, str(script), str(root)],
                                     input=json.dumps(vars(args)), capture_output=True, encoding="utf-8")
+        except KeyboardInterrupt:
+            return 130
         except OSError as exc:
             raise WorkflowError(f"cannot launch the video skill: {exc}") from exc
         if result.returncode:

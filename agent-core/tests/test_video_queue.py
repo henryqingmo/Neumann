@@ -253,7 +253,7 @@ def test_detached_gemini_starts_local_worker_on_fallback(vault, capsys, monkeypa
     # Run the actual child processes with offline stand-ins for both providers.
     scripts = vault / "skills/neumann-video/scripts"
     scripts.mkdir(parents=True)
-    for name in ("video_queue.py", "video.py"):
+    for name in ("video_queue.py", "video.py", "video_download.py"):
         shutil.copyfile(SCRIPTS / name, scripts / name)
     (scripts / "gemini_video.py").write_text(f"""
 MODEL = 'fake'
@@ -266,6 +266,7 @@ def analyze(url, key):
     return {{"summary": "test"}}
 """)
     (scripts / "local_media.py").write_text("""
+class MediaError(Exception): pass
 def extract(source, output, **kwargs):
     return {"frames": []}
 """)

@@ -93,6 +93,53 @@ def test_real_part_resume_or_restart(vault, clip, resumable):
         assert progress and progress[-1]["percent"] == 100
 
 
+def test_download_durable_and_caption_shortcut(vault, clip, monkeypatch):
+    from neumann.video import Evidence
+    from neumann.vault import load_config
+    import video_download as d
+    import video
+    import video_queue as q
+    current = []
+    def fake_run(program, *args, **kw):
+        assert program == "yt-dlp"
+        path = Path(args[args.index("-o") + 1]).parent
+        shutil.copyfile(clip.with_suffix(".srt"), path / "video.en.srt")
+        return '4\n"slides"\n'
+    actual_run = d.local_media.run
+    monkeypatch.setattr(d.local_media, "run", lambda name, *a, **kw:
+                        (fake_run if name == "yt-dlp" else actual_run)(name, *a, **kw))
+    def transfer(url, folder, audio_only, progress):
+        current.append("transfer")
+        target = folder / "media.123.mp4"
+        shutil.copyfile(clip, target)
+        return target
+    monkeypatch.setattr(d, "transfer", transfer)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[BILI+"&token=private"], public=False, notes=False,
+                               file=None, mode="text", refresh=False)
+        monkeypatch.setattr(q, "start_pending", lambda *_: None)
+        row = q.command(vault, db, args)["jobs"][0]
+        assert row["source"] == BILI
+        q.drain(vault, db, "fetch")
+        q.drain(vault, db, "local")
+        task = q.get(db, 1)
+        assert task["status"] == "ready" and not current
+        bundle = Path(task["directory"])
+        assert "ending" in (bundle/"transcript.txt").read_text()
+        assert Evidence.open(load_config(vault), bundle, {}).link(2) == BILI + "&t=2"
+        assert not (bundle/"frames").exists()
+        args.public = True
+        args.mode = None
+        with pytest.raises(ValueError, match="YouTube"):
+            q.command(vault, db, args)
+        assert not d.private(vault, "downloads", 1).exists()
+    folder = d.private(vault, "downloads", 2)
+    for _ in range(2):
+        assert d.fetch(folder, URL, "multimodal", "", current.append).media.read_bytes() == clip.read_bytes()
+    assert current.count("transfer") == 1
+    assert video.normalize("https://bilibili.com/video/BV1ab411c7De?p=2&t=3")[1] == BILI
+
+
 def test_media_coverage_and_grid(vault, clip):
     import visuals
     import local_media
@@ -105,3 +152,108 @@ def test_media_coverage_and_grid(vault, clip):
     for size in (1, 2, 3, 4):
         jpeg = visuals.grid(out, (data["frames"] * 2)[:size])
         assert jpeg.startswith(b"\xff\xd8")
+
+
+def test_queue_recovers_transfer_but_discards_attempt_scratch(vault, monkeypatch):
+    import video_queue as q
+    from video_download import private
+    monkeypatch.setattr(q, "start_pending", lambda *a: None)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[URL], public=False, file=None, refresh=False)
+        q.command(vault, db, args)
+        with db:
+            db.execute("UPDATE jobs SET status='running',owner='local-1' WHERE id=1")
+        folder = private(vault, "downloads", 1)
+        folder.mkdir(parents=True)
+        partial = folder/"media.1.mp4.part"
+        partial.write_bytes(b"partial")
+        q.command(vault, db, SimpleNamespace(action="resume"))
+        assert q.get(db, 1)["status"] == "queued" and partial.read_bytes() == b"partial"
+        q.command(vault, db, SimpleNamespace(action="remove",id=1))
+        assert not folder.exists()
+
+
+def test_transcript_retained_across_frame_failure(vault, clip, monkeypatch):
+    import video_queue as q
+    import local_media
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[str(clip)], public=False, file=None, refresh=False)
+        q.command(vault, db, args)
+        with monkeypatch.context() as changes:
+            def fail(*_):
+                raise local_media.MediaError("test")
+            changes.setattr(local_media, "frame_times", fail)
+            q.drain(vault, db, "local")
+        assert q.get(db, 1)["status"] == "failed"
+        monkeypatch.setattr(local_media, "caption_text", lambda *_: pytest.fail("lost transcript"))
+        q.command(vault, db, SimpleNamespace(action="retry", id=1))
+        q.drain(vault, db, "local")
+        assert q.get(db, 1)["status"] == "ready"
+
+
+def test_parallel_download_slots_handoff_each_job_once(vault, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import video_download
+    import video_queue as q
+
+    started = threading.Barrier(2)
+    calls = []
+
+    def fetch(folder, source, *args):
+        calls.append((folder.name, source))
+        started.wait(timeout=5)
+
+    def drain(slot):
+        with closing(q.connect(vault)) as db:
+            q.drain(vault, db, slot)
+
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    monkeypatch.setattr(video_download, "fetch", fetch)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[URL, BILI, BILI], file=None, mode="multimodal",
+                               refresh=False, public=False)
+        assert len(q.command(vault, db, args)["jobs"]) == 2
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(drain, q.slots(vault, "fetch")))
+        assert sorted(calls) == [("1", URL), ("2", BILI)]
+        for job_id in (1, 2):
+            job = q.get(db, job_id)
+            assert (job["worker"], job["status"], job["owner"]) == ("local", "queued", None)
+            assert job["attempts"] == 1
+
+
+def test_failed_transfer_backoff_and_retention(vault, monkeypatch):
+    import video_download
+    import video_queue as q
+
+    waits = []
+    partial = video_download.private(vault, "downloads", 1) / "media.1.mp4.part"
+
+    def fail(folder, *args):
+        assert folder == partial.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        with partial.open("ab") as stream:
+            stream.write(b"x")
+        raise video_download.DownloadError("interrupted")
+
+    monkeypatch.setattr(q, "start_pending", lambda *_: None)
+    monkeypatch.setattr(q, "time", SimpleNamespace(sleep=waits.append))
+    monkeypatch.setattr(video_download, "fetch", fail)
+    with closing(q.connect(vault)) as db:
+        args = SimpleNamespace(action="add", sources=[URL], file=None, mode="multimodal",
+                               refresh=False, public=False)
+        q.command(vault, db, args)
+        q.drain(vault, db, "fetch")
+        assert waits == [1, 2]
+        assert q.get(db, 1)["status"] == "failed"
+        q.command(vault, db, SimpleNamespace(action="resume"))
+        assert partial.read_bytes() == b"xxx"
+        q.command(vault, db, SimpleNamespace(action="retry", id=1))
+        q.drain(vault, db, "fetch")
+        assert partial.read_bytes() == b"xxxxxx"
+        with db:
+            db.execute("UPDATE jobs SET finished_at=datetime('now','-8 days') WHERE id=1")
+        q.command(vault, db, SimpleNamespace(action="resume"))
+        assert not partial.parent.exists()
+        assert q.get(db, 1)["status"] == "failed"
