@@ -144,6 +144,53 @@ approved local files with offline dependencies. The agent removes temporary
 media under `.git/neumann-video/` after review and cites a versioned work URL.
 If running the helper manually, remove the reported work directory after use.
 
+### Queue videos for later
+
+Ask your agent to “queue these lectures”, “show me what's ready” or “summarize
+video 3”. You can also add files and YouTube links directly. Each add returns
+job IDs right away, even while other videos are processing.
+
+```bash
+neumann video add ./lecture.mp4 "./second lecture.mp4"
+neumann video add --file watchlist.txt
+neumann video add --public "https://www.youtube.com/watch?v=VIDEO_ID"
+neumann video list
+neumann video show 3 --json
+```
+
+Put one source per line in a UTF-8 watchlist. Blank lines and lines starting
+with `#` are ignored. Relative paths start in the watchlist's directory.
+Keep files available until processing finishes. Use a local file for private,
+signed or non-YouTube media to keep potential access tokens out of the queue.
+
+Local extraction is the default. Use `--public` only for a batch of confirmed
+public YouTube links you permit Gemini to analyze. One Gemini worker and one
+local worker can run at the same time. If Gemini is unavailable, the same job
+joins the local queue. Workers detach from the terminal and exit when idle.
+Matching active jobs share an ID. Completed personal snapshots are checked
+and reused unless you pass `--refresh`.
+
+| Command | Effect |
+| --- | --- |
+| `neumann video list` | See running stages, waiting jobs, ready results and failures. |
+| `neumann video show 3` | Find the prepared directory, actual provider and any fallback. |
+| `neumann video prioritize 3` | Put a waiting job first for its worker. |
+| `neumann video pause` | Finish active attempts and hold new jobs. |
+| `neumann video resume` | Unpause or restart unfinished work after a reboot or interruption. |
+| `neumann video retry 3` | Retry a failed job with its original processing mode. |
+| `neumann video remove 3` | Remove a non-running job. Personal snapshots and original files stay intact. |
+
+Every queue command supports `--json`. Queue state lives under
+`.git/neumann/video-queue/` in the initialized vault and stays on this machine.
+After a restart, run `resume` or add another batch to restart the workers.
+An interrupted video restarts from the beginning if it has no reusable snapshot.
+
+**Ready** means the evidence is available for review. Ask for a summary or
+import when you want one. The queue never writes drafts. Work vaults accept
+approved local files only, run offline and hold temporary evidence under
+`.git/neumann-video/` until review. Run `remove` for that work job after
+review to delete its temporary folder.
+
 ## Personalize the Mentor
 
 Try “Help me debug this. Give me one hint and let me predict the result.”

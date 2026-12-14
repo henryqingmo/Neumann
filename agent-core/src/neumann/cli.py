@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
@@ -56,6 +57,37 @@ def _limit(value: str) -> int:
     return number
 
 
+def _video_commands(sub, vault):
+    video = sub.add_parser("video", parents=[vault], help="queue videos or import reviewed lecture notes",
+                           epilog="Existing syntax: neumann video <snapshot> --plan <file|-> [--write]")
+    commands = video.add_subparsers(dest="action", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--vault", default=argparse.SUPPRESS, help="vault folder")
+    p = commands.add_parser("import", parents=[common], help="preview or write reviewed lecture drafts")
+    p.add_argument("bundle", type=Path, help="snapshot directory returned by the video skill")
+    p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
+    p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
+
+    common.add_argument("--json", action="store_true", help="machine-readable queue status")
+    p = commands.add_parser("add", parents=[common], help="queue videos and start background processing")
+    p.add_argument("sources", nargs="*", help="local files or YouTube links")
+    p.add_argument("--file", help="watchlist with one file or YouTube link per line")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--local", action="store_true", help="local extraction only (default)")
+    mode.add_argument("--public", action="store_true", help="allow Gemini for confirmed public YouTube links")
+    p.add_argument("--refresh", action="store_true", help="prepare new snapshots even when cached")
+    commands.add_parser("list", parents=[common], help="show queue order, processing stages and results")
+    commands.add_parser("pause", parents=[common], help="finish active attempts and stop taking new jobs")
+    commands.add_parser("resume", parents=[common], help="unpause and restart any interrupted work")
+    for name, help_text in (
+        ("show", "show a job and its snapshot directory"),
+        ("retry", "queue a failed job again"),
+        ("prioritize", "move a waiting job to the front"),
+        ("remove", "remove a non-running job and clean up any temporary work evidence"),
+    ):
+        commands.add_parser(name, parents=[common], help=help_text).add_argument("id", type=int)
+
+
 def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> int:
     parser = argparse.ArgumentParser(prog="neumann", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -89,10 +121,7 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("status", parents=[vault], help="the vault, and the trust of every page")
     p.add_argument("--brief", action="store_true", help="only print the vault path and deployment")
-    p = sub.add_parser("video", parents=[vault], help="preview or write reviewed lecture drafts")
-    p.add_argument("bundle", type=Path, help="snapshot directory returned by the video skill")
-    p.add_argument("--plan", required=True, help="reviewed JSON plan file, or - for stdin")
-    p.add_argument("--write", action="store_true", help="create drafts after validation (default: preview)")
+    _video_commands(sub, vault)
     p = sub.add_parser("check", parents=[vault], help="validate drafts as they would be once promoted")
     p.add_argument("drafts", nargs="*", help="draft ids (default: all)")
     p = sub.add_parser("promote", parents=[vault], help="YOU approve a draft into wiki/ (asks at a terminal)")
@@ -176,6 +205,13 @@ def main(argv: list[str] | None = None, *, confirm: Confirm | None = None) -> in
     p.add_argument("--label", help="run name in evals/results.md, e.g. codex or claude")
     p.add_argument("--record", action="store_true", help="append the score to evals/results.md")
 
+    # Keep the original reviewed import syntax alongside the queue subcommands.
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["video"]:
+        _, rest = vault.parse_known_args(argv[1:])
+        options = rest[:rest.index("--")] if "--" in rest else rest
+        if rest[:1] != ["import"] and any(a.partition("=")[0] == "--plan" for a in options):
+            argv = ["video", "import", *argv[1:]]
     args = parser.parse_args(argv)
     if args.command == "schema":
         print(SCHEMA.read_text(encoding="utf-8"), end="")
@@ -350,6 +386,19 @@ def _status(args, root: Path, today: date, confirm) -> int:
 
 
 def _video(args, root: Path, today: date, confirm) -> int:
+    if args.action != "import":
+        # Keep media and provider execution in the portable video skill.
+        script = skills_source() / "neumann-video/scripts/video_queue.py"
+        try:
+            result = subprocess.run([sys.executable, str(script), str(root)],
+                                    input=json.dumps(vars(args)), capture_output=True, encoding="utf-8")
+        except OSError as exc:
+            raise WorkflowError(f"cannot launch the video skill: {exc}") from exc
+        if result.returncode:
+            raise WorkflowError(result.stderr.strip() or "video queue failed")
+        print(result.stdout, end="")
+        return 0
+
     from neumann.video import import_video
 
     try:
