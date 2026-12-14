@@ -365,7 +365,8 @@ def test_work_never_bootstraps_whisper(video, tmp_path, monkeypatch):
         video.local_media.transcribe(tmp_path / "test.mp4", tmp_path, offline=True)
 
 
-def test_retry_download_without_rate_limited_captions(video, tmp_path, monkeypatch):
+@pytest.mark.parametrize("source", [URL, "https://www.bilibili.com/video/BV1ab411c7De"])
+def test_retry_download_without_rate_limited_captions(video, tmp_path, monkeypatch, source):
     calls = []
 
     def run(*args, timeout):
@@ -377,9 +378,14 @@ def test_retry_download_without_rate_limited_captions(video, tmp_path, monkeypat
         return str(downloaded)
 
     monkeypatch.setattr(video.local_media, "run", run)
-    assert video.local_media.download(URL, tmp_path, "zh").name == "video.mp4"
+    assert video.local_media.download(source, tmp_path, "zh").name == "video.mp4"
     assert len(calls) == 2 and "--write-auto-subs" not in calls[1]
-    assert all("--no-playlist" in args and args[-2:] == ("--", URL) for args in calls)
+    for args in calls:
+        assert "--no-playlist" in args and args[-2:] == ("--", source)
+        if source == URL:
+            assert "--http-chunk-size" not in args
+        else:
+            assert args[args.index("--http-chunk-size") + 1] == "10M"
 
 
 def test_on_demand_whisper_only_for_audio_without_captions(video, tmp_path, monkeypatch):

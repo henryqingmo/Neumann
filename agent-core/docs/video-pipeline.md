@@ -45,6 +45,9 @@ stops waiting. Run the command again to finish connecting after a timeout.
   vaults. Work vaults stay offline. Use `--refresh` for an older anonymous
   snapshot. Chinese caption requests include `ai-zh`. Text mode skips the
   media download when captions and duration are available.
+- Direct and queued Bilibili media downloads ask yt-dlp for HTTP ranges of
+  up to 10 MiB from the first request. Queued retries keep the same limit
+  when resuming a partial audio or video file.
 
 ## Choose what to prepare
 

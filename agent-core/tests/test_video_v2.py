@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -91,6 +92,58 @@ def test_real_part_resume_or_restart(vault, clip, resumable):
         assert transfer().read_bytes() == media
         assert "bytes=1024-" in ranges
         assert progress and progress[-1]["percent"] == 100
+
+
+@pytest.mark.skipif(not shutil.which("yt-dlp"), reason="needs yt-dlp")
+def test_bilibili_download_and_resume_only_use_bounded_ranges(vault, monkeypatch):
+    import video_download
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(vault / "state"))
+    media = bytes(range(256)) * (11 * 4096)
+    ranges = []
+
+    class Serve(BaseHTTPRequestHandler):
+        def do_GET(self):
+            header = self.headers.get("Range", "")
+            ranges.append(header)
+            match = re.fullmatch(r"bytes=(\d+)-(\d+)", header)
+            if not match:
+                self.send_error(567)
+                return
+            start, stop = int(match[1]), min(int(match[2]) + 1, len(media))
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{stop-1}/{len(media)}")
+            self.send_header("Content-Length", str(stop - start))
+            self.end_headers()
+            self.wfile.write(media[start:stop])
+
+    folder = video_download.private(vault, "downloads", 1)
+    folder.mkdir(parents=True)
+    info = folder / "fixture.json"
+    popen = subprocess.Popen
+
+    def offline(argv, **options):
+        # Give the real downloader a local stream without any extractor defaults.
+        assert argv[-2:] == ["--", BILI] and "--cookies-from-browser" not in argv
+        return popen([*argv[:-2], "--proxy", "", "--load-info-json", str(info)], **options)
+
+    monkeypatch.setattr(subprocess, "Popen", offline)
+    with server(Serve) as base:
+        info.write_text(json.dumps({"id": "test", "title": "lecture", "formats": [
+            {"url": base + "/lecture.mp4", "ext": "mp4", "format_id": "80",
+             "vcodec": "avc1", "acodec": "none", "height": 720}]}))
+        for offset in (0, 1024):
+            ranges.clear()
+            path = video_download.transfer(BILI, folder, "visual", lambda *_: None)
+            assert path.read_bytes() == media
+            assert len(ranges) >= 2 and ranges[0].startswith(f"bytes={offset}-")
+            expected = offset
+            for header in ranges:
+                start, end = map(int, header.removeprefix("bytes=").split("-"))
+                assert start == expected and 0 < end - start + 1 <= 10 * 1024 * 1024
+                expected = end + 1
+            if offset == 0:
+                path.rename(path.with_name(path.name + ".part")).write_bytes(media[:1024])
 
 
 def test_download_durable_and_caption_shortcut(vault, clip, monkeypatch):

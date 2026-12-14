@@ -80,7 +80,8 @@ def transfer(url, folder, kind, progress):
            "visual": "bv[height<=1080]/b[height<=1080]/bv/b",
            "media": "bv*[height<=720]+ba/b[height<=720]/b/bv"}[kind]
     args = ["yt-dlp", "--ignore-config", *credentials, "--no-playlist", "--playlist-items", "1",
-            "--continue", "--part", "--no-simulate", "--abort-on-unavailable-fragments",
+            *local_media.yt_transfer_args(url), "--continue", "--part", "--no-simulate",
+            "--abort-on-unavailable-fragments",
             "--retries", "2", "--fragment-retries", "2", "--socket-timeout", "30",
             "--newline", "--progress", "--progress-template", PROGRESS,
             "--print", "after_move:FILE %(filepath)s", "-f", fmt,

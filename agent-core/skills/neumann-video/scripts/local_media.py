@@ -28,6 +28,15 @@ def yt_credentials(url, *, verify=False):
         raise MediaError(str(error)) from None
 
 
+def is_bilibili(url):
+    return bilibili_auth.VIDEO.fullmatch(url) is not None
+
+
+def yt_transfer_args(url):
+    # Older yt-dlp executables on PATH can send an unbounded request even on resume.
+    return ["--http-chunk-size", "10M"] if is_bilibili(url) else []
+
+
 def run(program, *args, timeout=600, binary=False):
     # Media names and URLs are arguments only. Keep the program list closed,
     # use no shell, and never pass the video skill's key to subprocesses.
@@ -65,7 +74,7 @@ def run(program, *args, timeout=600, binary=False):
 
 
 def subtitle_languages(url, language):
-    if bilibili_auth.VIDEO.fullmatch(url):
+    if is_bilibili(url):
         if not language:
             return "zh-Hans,zh,ai-zh,en"
         if language.lower().split("-")[0] == "zh":
@@ -75,7 +84,7 @@ def subtitle_languages(url, language):
 
 def download(url, folder, language):
     options = ["yt-dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1",
-               "--no-simulate", "--print", "after_move:filepath", "--no-progress",
+               *yt_transfer_args(url), "--no-simulate", "--print", "after_move:filepath", "--no-progress",
                "-f", "bv*[height<=720]+ba/b[height<=720]/b/bv", "-o", str(folder / "video.%(ext)s")]
     subtitles = ["--write-subs", "--write-auto-subs", "--sub-format", "vtt/srt"]
     languages = subtitle_languages(url, language)

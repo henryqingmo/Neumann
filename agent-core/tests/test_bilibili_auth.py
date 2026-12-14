@@ -216,6 +216,7 @@ def test_only_canonical_links_use_chrome_for_subtitles_formats_and_transfer(auth
 
     def run(argv, **kwargs):
         check(argv)
+        assert "--http-chunk-size" not in argv
         if "--write-subs" in argv:
             assert "--skip-download" in argv
             assert "ai-zh" in argv[argv.index("--sub-langs") + 1].split(",")
@@ -233,6 +234,7 @@ def test_only_canonical_links_use_chrome_for_subtitles_formats_and_transfer(auth
     def popen(argv, **kwargs):
         check(argv)
         assert argv[-1] == BILI + "?p=2" and "--continue" in argv
+        assert argv[argv.index("--http-chunk-size") + 1] == "10M"
         raise FileNotFoundError
 
     monkeypatch.setattr(subprocess, "Popen", popen)
