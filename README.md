@@ -187,6 +187,11 @@ Queued downloads keep partial files for yt-dlp to resume when the source
 supports it. Use `neumann video events --follow` for completion and failure alerts.
 
 For a personal study library, use `neumann video add --notes ./lecture.mp4`.
+The default personal workflow discovers timed speech first. At
+`awaiting_planning` your agent can inspect previews or documents and choose
+how much media to acquire. At `awaiting_understanding` it reads the complete
+context and submits the study note. Both roles can use configured local models.
+Install the `video` extra for adaptive frame processing and slide export.
 Analysis uses one context for the whole video. A **completed** job has
 searchable notes, timestamps and practice questions. See the
 [video pipeline guide](agent-core/docs/video-pipeline.md) for local model

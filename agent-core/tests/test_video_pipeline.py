@@ -153,6 +153,50 @@ def test_work_cannot_opt_in(vault, lecture, capsys):
     assert not cli(capsys, "list")["jobs"]
 
 
+def test_configured_model_inspects_then_uses_one_full_context(vault, lecture, capsys):
+    pytest.importorskip("PIL")
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    calls = []
+    responses = [{"probe": {"kind": "frames", "times": [0, 2.5]}},
+                 {"strategy": "hybrid", "acquisition": "frames", "frames": [2.5]}, NOTE]
+
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+            body = {"choices": [{"message": {"content": json.dumps(responses[len(calls)-1])}}]}
+            self.wfile.write(json.dumps(body).encode())
+
+    with (vault/"neumann.toml").open("a") as stream:
+        stream.write('\n[video.planner]\nprovider="configured"\nreasoning="medium"\n'
+                     '[video.understanding]\nprovider="configured"\nreasoning="high"\n')
+    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            user = vault.parent/"neumann/config.toml"
+            user.parent.mkdir(exist_ok=True)
+            user.write_text("".join(f'[{role}]\ndeployment="personal"\nvault="{vault}"\nmodel="{model}"\n'
+                                    f'endpoint="http://127.0.0.1:{server.server_port}/v1/chat/completions"\n'
+                                    for role, model in [("video_planner", "planner"), ("video_runner", "main")]))
+            cli(capsys, "add", "--notes", lecture)
+            row = wait(capsys, "completed")
+            assert row["decision"]["frames"] == [2.5]
+            cli(capsys, "add", "--notes", lecture)
+            assert wait(capsys, "completed", 2)["cached"]
+        finally:
+            server.shutdown()
+            thread.join()
+    assert [c["model"] for c in calls] == ["planner", "planner", "main"]
+    assert [c["reasoning_effort"] for c in calls] == ["medium", "medium", "high"]
+    assert len(calls[1]["messages"][0]["content"]) == 3
+    text, image = calls[2]["messages"][0]["content"]
+    assert "FIFO start" in text["text"] and "ending" in text["text"]
+    assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
 def test_plan_policy_and_resource_discovery(vault):
     import planner
     import resources
@@ -239,6 +283,32 @@ def test_range_relay_uses_ffmpeg_and_caps_bytes(vault, lecture, monkeypatch):
         remote.capture(URL, formats, [1], vault, 512, budget)
 
 
+def test_attached_pdf_ocr_and_no_video(vault, lecture, capsys):
+    if not all(map(shutil.which, ("pdftoppm", "pdftotext"))):
+        pytest.skip("requires Poppler")
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw, ImageFont
+    path = vault.parent / "slides.pdf"
+    page = Image.new("RGB", (900, 500), "white")
+    ImageDraw.Draw(page).text((70, 80), "QUEUE THEORY", font=ImageFont.load_default(66), fill="black")
+    page.save(path)
+    cli(capsys, "add", "--notes", "--no-video", "--resource", path, lecture)
+    wait(capsys, "awaiting_planning")
+    submit(vault, capsys, "probe", {"kind": "document", "id": "d1"})
+    wait(capsys, "awaiting_planning")
+    assert cli(capsys, "plan", 1)["samples"][0]["document"] == "d1:p1"
+    submit(vault, capsys, "plan", {"strategy": "slides", "acquisition": "transcript", "resources": ["d1"]})
+    wait(capsys, "awaiting_understanding")
+    packet = cli(capsys, "context", 1)
+    assert len(packet["images"]) == 1 and "d1:p1" in packet["text"]
+    if shutil.which("tesseract"):
+        assert "QUEUE" in packet["text"]
+    assert Path(cli(capsys, "export", 1)["pdf"]).read_bytes() == path.read_bytes()
+    cli(capsys, "add", "--no-video", "--strategy", "slides", "--resource", path, lecture)
+    wait(capsys, "ready", 2)
+    assert cli(capsys, "plan", 2)["acquisition"] == "transcript"
+
+
 def test_storyboard_sprite_tiling(vault, monkeypatch):
     pytest.importorskip("PIL")
     from PIL import Image
@@ -301,6 +371,16 @@ def test_scrub_remote_probe_hosts_and_control_input(vault):
         with pytest.raises(MediaError):
             with remote_frames.request(url, None):
                 pytest.fail("untrusted location reached a media probe")
+
+
+@pytest.mark.parametrize("strategy", ["whiteboard", "screencast", "hybrid"])
+def test_detail_presets_keep_changed_states(vault, lecture, capsys, strategy):
+    pytest.importorskip("PIL")
+    cli(capsys, "add", "--strategy", strategy, lecture)
+    wait(capsys, "ready")
+    info = cli(capsys, "evidence", 1)
+    assert len(info["frames"]) == 2 and len(info["visuals"]) == 3
+    assert all(row["required"] and row["kind"] == strategy for row in info["frames"])
 
 
 def test_document_alignment_requires_distinctive_terms():
