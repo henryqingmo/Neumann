@@ -150,6 +150,11 @@ Ask your agent to “queue these lectures”, “show me what's ready” or “s
 video 3”. You can also add files, YouTube and Bilibili links directly. Each add returns
 job IDs right away, even while other videos are processing.
 
+For Bilibili captions that require login, run `neumann video login bilibili`
+with the [video extra](agent-core/docs/video-pipeline.md#sign-in-to-bilibili).
+On Linux or WSLg this opens Bilibili's official page in a dedicated Chrome
+profile when needed. Use `neumann video login bilibili --status` to verify access.
+
 ```bash
 neumann video add ./lecture.mp4 "./second lecture.mp4"
 neumann video add --file watchlist.txt

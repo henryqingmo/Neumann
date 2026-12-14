@@ -3,12 +3,48 @@
 From `agent-core` run `uv sync --frozen --extra video` and prefix the examples
 with `uv run --extra video`, or use `.venv/bin/neumann`. The optional video
 extra installs Pillow for preview tiles, adaptive frame comparison and PDF
-export. For a global editable install use `uv tool install --editable ".[video]" --force`.
+export, and yt-dlp for links and Bilibili login checks. For a global editable
+install use `uv tool install --editable ".[video]" --force` and keep the
+`yt-dlp` command on your PATH.
 Use an initialized Git vault. If your default vault is elsewhere, add
-`--vault ~/my-vault` after the action. Install FFmpeg and ffprobe, plus
-yt-dlp for links. Multimodal notes use FFmpeg's drawtext filter.
+`--vault ~/my-vault` after the action. Install FFmpeg and ffprobe.
+Multimodal notes use FFmpeg's drawtext filter.
 A sidecar such as `lecture.srt` or `lecture.vtt` avoids speech recognition.
 Otherwise the first personal run may download faster-whisper and model weights.
+
+## Sign in to Bilibili
+
+Some videos only list captions for signed-in viewers. On Linux, install
+Google Chrome and use a graphical session. On Windows, install Chrome
+**inside WSL 2** and run the command in a WSLg terminal. The Chrome window
+appears on the Windows desktop. The Windows browser profile stays separate.
+
+```bash
+neumann video login bilibili
+neumann video login bilibili --status
+neumann video add --mode text --refresh "https://www.bilibili.com/video/BV1PcyAzLEoD/"
+```
+
+The first command checks the dedicated profile. If needed it opens Bilibili's
+official login page in a Chrome window. Scan the code shown **in Chrome**
+with the Bilibili app, confirm, then close the window. Neumann waits up to
+three minutes for Bilibili to confirm the session through yt-dlp. Ctrl-C
+stops waiting. Run the command again to finish connecting after a timeout.
+
+- The profile lives in `~/.local/share/neumann/bilibili-chrome/Default`.
+  Keep this profile dedicated to Bilibili. Only canonical Bilibili video
+  links use it. Neumann stores the browser selection under
+  `$XDG_STATE_HOME/neumann/bilibili` (default `~/.local/state/neumann/bilibili`).
+  Chrome manages the login cookies. Existing `--browser` users keep their selection.
+- `--status` verifies the session online without opening a window. A signed-in
+  profile can be reused without a desktop. If a session expires, run the
+  login command again and retry the affected job. Workers never open windows.
+- `neumann video logout bilibili` disconnects Neumann. It keeps the Chrome
+  profile and its website login intact. Reconnecting can reuse that session.
+- Login works before vault setup and is shared across the user's personal
+  vaults. Work vaults stay offline. Use `--refresh` for an older anonymous
+  snapshot. Chinese caption requests include `ai-zh`. Text mode skips the
+  media download when captions and duration are available.
 
 ## Choose what to prepare
 
