@@ -18,6 +18,7 @@ neumann = "neumann.cli:main"
 [project.optional-dependencies]
 video = [
     "pillow>=13.0.0",
+    "yt-dlp",
 ]
 
 [build-system]
