@@ -1,4 +1,5 @@
 """V3 uses real synthetic media, isolated temporary vaults and offline model doubles."""
+import json
 import shutil
 import subprocess
 
@@ -34,6 +35,27 @@ def lecture(tmp_path):
                                         "2\n00:00:02,000 --> 00:00:03,900\nAlternate view\n\n"
                                         "3\n00:00:04,000 --> 00:00:05,900\nBack to FIFO ending\n")
     return path
+
+
+def test_plan_policy_and_resource_discovery(vault):
+    import planner
+    import resources
+    from local_media import MediaError
+    data = resources.metadata("See https://example.org/book.pdf and https://github.com/a/b "
+                              "https://example.org/private.pdf?token=hidden", [], None)
+    assert "hidden" not in json.dumps(data)
+    assert [item["type"] for item in data["resources"]] == ["pdf", "github"]
+    state = {"duration": 30, "limits": planner.LIMITS, "no_video": False, "transcript": "x",
+             "spent": {"rounds": 0, "frames": 0}, "resources": resources.inventory(data, [], False)}
+    with pytest.raises(MediaError):
+        planner.plan({"strategy": "talk", "acquisition": "transcript", "resources": ["d1"]}, state)
+    with pytest.raises(MediaError):
+        planner.probe_spec({"kind": "frames", "times": [1], "url": "https://example.org"}, state)
+    with pytest.raises(MediaError):
+        planner.plan({"strategy": "talk", "acquisition": "frames", "frames": [float("nan")]}, state)
+    state["spent"]["rounds"] = 3
+    with pytest.raises(MediaError):
+        planner.probe_spec({"kind": "hd", "times": [0]}, state)
 
 
 def test_range_relay_uses_ffmpeg_and_caps_bytes(vault, lecture, monkeypatch):
@@ -94,3 +116,14 @@ def test_scrub_remote_probe_hosts_and_control_input(vault):
         with pytest.raises(MediaError):
             with remote_frames.request(url, None):
                 pytest.fail("untrusted location reached a media probe")
+
+
+def test_document_alignment_requires_distinctive_terms():
+    from neumann.video_evidence import align
+    speech = ("[0.00s – 2.00s] FIFO introduction\n"
+              "[30.00s – 34.00s] Queue priority 谈谈检查点\n"
+              "[65.00s – 68.00s] FIFO introduction\n")
+    pages = [{"text": "Queue priority"}, {"text": "检查点"},
+             {"text": "FIFO introduction"}, {"text": "irrelevant"}]
+    result = align(speech, [], pages, 70)
+    assert [page.get("seconds") for page in result["documents"]] == [20, 20, None, None]

@@ -32,6 +32,12 @@ def run(program, *args, timeout=600, binary=False):
             result = subprocess.run(["ffprobe", *args], **options)
         elif program == "yt-dlp":
             result = subprocess.run(["yt-dlp", *args], **options)
+        elif program == "pdftotext":
+            result = subprocess.run(["pdftotext", *args], **options)
+        elif program == "pdftoppm":
+            result = subprocess.run(["pdftoppm", *args], **options)
+        elif program == "tesseract":
+            result = subprocess.run(["tesseract", *args], **options)
         elif program == "uv":
             result = subprocess.run(["uv", *args], **options)
         else:

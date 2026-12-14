@@ -81,7 +81,7 @@ def test_real_part_resume_or_restart(vault, clip, resumable):
     with server(Serve) as base:
         url = base + "/lecture.mp4"
         def transfer():
-            return video_download.transfer(url, folder, False, lambda stage, sample: progress.append(sample))
+            return video_download.transfer(url, folder, "media", lambda stage, sample: progress.append(sample))
         first = transfer()
         part = first.with_name(first.name + ".part")
         first.rename(part)
